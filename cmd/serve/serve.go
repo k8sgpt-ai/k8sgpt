@@ -274,6 +274,7 @@ func providerFromEnv(
 	azureAPIVersion := os.Getenv("K8SGPT_AZURE_API_VERSION")
 	proxyEndpoint := os.Getenv("K8SGPT_PROXY_ENDPOINT")
 	providerId := os.Getenv("K8SGPT_PROVIDER_ID")
+	providerRegion := os.Getenv("K8SGPT_PROVIDER_REGION")
 
 	envIsSet := backend != "" || password != "" || model != ""
 	if !envIsSet {
@@ -291,6 +292,7 @@ func providerFromEnv(
 		CustomHeaders:   parseCustomHeaders(),
 		ProxyEndpoint:   proxyEndpoint,
 		ProviderId:      providerId,
+		ProviderRegion:  providerRegion,
 		Temperature:     temperature(),
 		TopP:            topP(),
 		TopK:            topK(),
