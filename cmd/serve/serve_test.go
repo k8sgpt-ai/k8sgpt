@@ -31,6 +31,7 @@ func TestProviderFromEnvIncludesAzureAPIVersion(t *testing.T) {
 	t.Setenv("K8SGPT_AZURE_API_VERSION", "2024-02-15-preview")
 	t.Setenv("K8SGPT_PROXY_ENDPOINT", "http://proxy.example.com")
 	t.Setenv("K8SGPT_PROVIDER_ID", "provider-id")
+	t.Setenv("K8SGPT_PROVIDER_REGION", "us-central1")
 
 	headers := http.Header{}
 	headers.Set("x-test-header", "enabled")
@@ -48,6 +49,9 @@ func TestProviderFromEnvIncludesAzureAPIVersion(t *testing.T) {
 	}
 	if provider.AzureAPIVersion != "2024-02-15-preview" {
 		t.Fatalf("expected Azure API version to be preserved, got %q", provider.AzureAPIVersion)
+	}
+	if provider.ProviderRegion != "us-central1" {
+		t.Fatalf("expected provider region to be preserved, got %q", provider.ProviderRegion)
 	}
 	if provider.CustomHeaders[0].Get("x-test-header") != "enabled" {
 		t.Fatalf("expected custom headers to be preserved, got %#v", provider.CustomHeaders)
