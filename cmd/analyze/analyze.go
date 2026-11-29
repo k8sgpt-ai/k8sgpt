@@ -233,6 +233,6 @@ func init() {
 	// print stats
 	AnalyzeCmd.Flags().BoolVarP(&withStats, "with-stat", "s", false, "Print analysis stats (time taken per analyzer) in addition to the normal output.")
 	// client-side rate limits for the Kubernetes API
-	AnalyzeCmd.Flags().Float64Var(&kubeQPS, "kube-client-qps", 0, "Client-side QPS for the Kubernetes API server (0 keeps the client-go default of 5)")
-	AnalyzeCmd.Flags().IntVar(&kubeBurst, "kube-client-burst", 0, "Client-side burst for the Kubernetes API server (0 keeps the client-go default of 10)")
+	AnalyzeCmd.Flags().Float64Var(&kubeQPS, "kube-client-qps", 0, "Client-side QPS for the Kubernetes API server (0 keeps the client-go default of 5; negative values are ignored)")
+	AnalyzeCmd.Flags().IntVar(&kubeBurst, "kube-client-burst", 0, "Client-side burst for the Kubernetes API server (0 keeps the client-go default of 10; negative values are ignored)")
 }
