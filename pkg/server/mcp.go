@@ -473,6 +473,8 @@ func (s *K8sGptMCPServer) handleAnalyze(ctx context.Context, request mcp.CallToo
 		req.InteractiveMode,
 		req.CustomHeaders,
 		req.WithStats,
+		0,
+		0,
 	)
 	if err != nil {
 		return mcp.NewToolResultErrorf("Failed to create analysis: %v", err), nil
