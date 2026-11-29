@@ -345,3 +345,47 @@ func TestConfigMapAnalyzer_NamespaceScoping(t *testing.T) {
 		assert.Contains(t, results[0].Error[0].Text, "is not used by any pods in the namespace")
 	}
 }
+
+func TestConfigMapAnalyzer_RootCAInNamespaceWithoutPods(t *testing.T) {
+	clientset := fake.NewSimpleClientset(
+		// kube-controller-manager publishes kube-root-ca.crt into every
+		// namespace, including ones that never run pods.
+		&v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "kube-root-ca.crt",
+				Namespace: "kube-public",
+			},
+			Data: map[string]string{
+				"ca.crt": "dummy",
+			},
+		},
+		&v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "unused-cm",
+				Namespace: "kube-public",
+			},
+			Data: map[string]string{
+				"key": "value",
+			},
+		},
+	)
+
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: clientset,
+		},
+		Context:   context.Background(),
+		Namespace: "",
+	}
+
+	analyzer := ConfigMapAnalyzer{}
+	results, err := analyzer.Analyze(config)
+	assert.NoError(t, err)
+
+	// Only the user ConfigMap is unused; kube-root-ca.crt must not be reported.
+	assert.Equal(t, 1, len(results), "expected 1 failure for the unused ConfigMap, got %d", len(results))
+	if len(results) == 1 {
+		assert.Equal(t, "kube-public/unused-cm", results[0].Name)
+		assert.Contains(t, results[0].Error[0].Text, "is not used by any pods in the namespace")
+	}
+}
