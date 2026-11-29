@@ -655,6 +655,7 @@ func TestVerbose_NewAnalysisWithoutExplain(t *testing.T) {
 			"", "english", []string{"Pod"}, "default", "", true,
 			false, // explain
 			10, false, false, []string{}, false,
+			0, 0, // client-go default QPS and burst
 		)
 		require.NoError(t, err)
 		a.Close()
@@ -714,6 +715,7 @@ func TestVerbose_NewAnalysisWithExplain(t *testing.T) {
 			"", "english", []string{"Pod"}, "default", "", true,
 			true, // explain
 			10, false, false, []string{}, false,
+			0, 0, // client-go default QPS and burst
 		)
 		require.NoError(t, err)
 		a.Close()
@@ -1032,7 +1034,7 @@ func TestNewAnalysis_CustomHeaders(t *testing.T) {
 	})
 
 	cliHeaders := []string{"X-CLI-Header:cli-val", "Same-Header-Key:priority", "Authorization:auth-cli"}
-	a, err := NewAnalysis("noopai", "english", []string{"Pod"}, "default", "", true, true, 10, false, false, cliHeaders, false)
+	a, err := NewAnalysis("noopai", "english", []string{"Pod"}, "default", "", true, true, 10, false, false, cliHeaders, false, 0, 0)
 	require.NoError(t, err)
 	defer a.Close()
 
