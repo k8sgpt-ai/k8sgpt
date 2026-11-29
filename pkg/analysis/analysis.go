@@ -97,12 +97,14 @@ func NewAnalysis(
 	interactiveMode bool,
 	httpHeaders []string,
 	withStats bool,
+	qps float64,
+	burst int,
 ) (*Analysis, error) {
 	// Get kubernetes client from viper.
 	kubecontext := viper.GetString("kubecontext")
 	kubeconfig := viper.GetString("kubeconfig")
 	verbose := viper.GetBool("verbose")
-	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
+	client, err := kubernetes.NewClient(kubecontext, kubeconfig, kubernetes.WithRateLimits(float32(qps), burst))
 	if verbose {
 		fmt.Fprintln(os.Stderr, "Debug: Checking kubernetes client initialization.")
 	}
