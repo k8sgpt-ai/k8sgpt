@@ -16,7 +16,6 @@ package analyzer
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
@@ -230,7 +229,7 @@ func probeKillMessage(a common.Analyzer, pod v1.ObjectReference, status v1.Conta
 		if fp := evt.InvolvedObject.FieldPath; fp != "" && !strings.Contains(fp, "{"+status.Name+"}") {
 			continue
 		}
-		if newest == nil || eventTime(evt).After(eventTime(newest)) {
+		if newest == nil || util.EventTime(evt).After(util.EventTime(newest)) {
 			newest = evt
 		}
 	}
@@ -238,19 +237,6 @@ func probeKillMessage(a common.Analyzer, pod v1.ObjectReference, status v1.Conta
 		return ""
 	}
 	return newest.Message
-}
-
-// eventTime is when an event was last seen, from whichever timestamp its reporter filled in.
-func eventTime(evt *v1.Event) time.Time {
-	switch {
-	case evt.Series != nil && !evt.Series.LastObservedTime.IsZero():
-		return evt.Series.LastObservedTime.Time
-	case !evt.LastTimestamp.IsZero():
-		return evt.LastTimestamp.Time
-	case !evt.EventTime.IsZero():
-		return evt.EventTime.Time
-	}
-	return evt.FirstTimestamp.Time
 }
 
 func isErrorReason(reason string) bool {
