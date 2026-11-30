@@ -26,6 +26,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -273,18 +274,28 @@ func FetchLatestEvent(ctx context.Context, kubernetesClient *kubernetes.Client, 
 			(object.UID != "" && event.InvolvedObject.UID != object.UID) {
 			continue
 		}
-		if latestEvent == nil {
-			// this is required, as a pointer to a loop variable would always yield the latest value in the range
-			e := event
-			latestEvent = &e
-		}
-		if event.LastTimestamp.After(latestEvent.LastTimestamp.Time) {
+		if latestEvent == nil || EventTime(&event).After(EventTime(latestEvent)) {
 			// this is required, as a pointer to a loop variable would always yield the latest value in the range
 			e := event
 			latestEvent = &e
 		}
 	}
 	return latestEvent, nil
+}
+
+// EventTime is when an event was last seen, from whichever timestamp its reporter filled in.
+// Events recorded through the events.k8s.io API leave lastTimestamp unset and use eventTime
+// and series.lastObservedTime instead.
+func EventTime(evt *v1.Event) time.Time {
+	switch {
+	case evt.Series != nil && !evt.Series.LastObservedTime.IsZero():
+		return evt.Series.LastObservedTime.Time
+	case !evt.LastTimestamp.IsZero():
+		return evt.LastTimestamp.Time
+	case !evt.EventTime.IsZero():
+		return evt.EventTime.Time
+	}
+	return evt.FirstTimestamp.Time
 }
 
 // NewHeaders parses a slice of strings in the format "key:value" into []http.Header
