@@ -179,3 +179,30 @@ func TestSecurityAnalyzer(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzePodSecurityContextsReportsPrivilegedInitContainers(t *testing.T) {
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+		Spec: v1.PodSpec{
+			SecurityContext: &v1.PodSecurityContext{},
+			InitContainers: []v1.Container{
+				{Name: "setup", SecurityContext: &v1.SecurityContext{Privileged: boolPtr(true)}},
+			},
+			Containers: []v1.Container{{Name: "app"}},
+		},
+	}
+	a := common.Analyzer{
+		Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(pod)},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	results, err := analyzePodSecurityContexts(a)
+
+	assert.NoError(t, err)
+	if assert.Len(t, results, 1) {
+		assert.Equal(t, "Security/Pod", results[0].Kind)
+		assert.Equal(t, "default/web", results[0].Name)
+		assert.Equal(t, "Init container setup in pod web is running as privileged which poses security risks", results[0].Error[0].Text)
+	}
+}
