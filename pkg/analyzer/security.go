@@ -17,6 +17,7 @@ import (
 	"fmt"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
+	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -169,15 +170,12 @@ func analyzePodSecurityContexts(a common.Analyzer) ([]common.Result, error) {
 
 		// Check for privileged containers first (most critical)
 		hasPrivilegedContainer := false
-		for _, container := range pod.Spec.Containers {
-			if container.SecurityContext != nil && container.SecurityContext.Privileged != nil && *container.SecurityContext.Privileged {
-				failures = append(failures, common.Failure{
-					Text:      fmt.Sprintf("Container %s in pod %s is running as privileged which poses security risks", container.Name, pod.Name),
-					Sensitive: []common.Sensitive{},
-				})
-				hasPrivilegedContainer = true
-				break
-			}
+		if label, name := privilegedContainer(pod.Spec); name != "" {
+			failures = append(failures, common.Failure{
+				Text:      fmt.Sprintf("%s %s in pod %s is running as privileged which poses security risks", label, name, pod.Name),
+				Sensitive: []common.Sensitive{},
+			})
+			hasPrivilegedContainer = true
 		}
 
 		// Only check for missing security context if no privileged containers found
@@ -199,6 +197,22 @@ func analyzePodSecurityContexts(a common.Analyzer) ([]common.Result, error) {
 	}
 
 	return results, nil
+}
+
+// privilegedContainer returns the first container, or failing that init container, of a pod spec that runs as
+// privileged. A privileged init container has the same access to the host as a privileged app container.
+func privilegedContainer(spec v1.PodSpec) (label, name string) {
+	for _, c := range spec.Containers {
+		if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+			return "Container", c.Name
+		}
+	}
+	for _, c := range spec.InitContainers {
+		if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+			return "Init container", c.Name
+		}
+	}
+	return "", ""
 }
 
 func containsWildcard(slice []string) bool {
