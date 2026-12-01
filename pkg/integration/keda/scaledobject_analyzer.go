@@ -138,6 +138,8 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 		}
 
 		failures = append(failures, scaledObjectStatusFailures(so, podInfo != nil, apiDoc)...)
+		failures = append(failures, triggerAuthFailures(a.Context, kClient, a.Client.GetClient(),
+			triggerAuthOwner{Kind: kind, Namespace: so.Namespace, Name: so.Name}, so.Spec.Triggers)...)
 
 		if len(failures) > 0 {
 			preAnalysis[fmt.Sprintf("%s/%s", so.Namespace, so.Name)] = common.PreAnalysis{
