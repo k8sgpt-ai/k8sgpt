@@ -140,3 +140,64 @@ func TestClusterServiceVersionAnalyzerReportsCurrentReason(t *testing.T) {
 		t.Fatalf("failure text = %q, want %q", got, want)
 	}
 }
+
+func TestClusterServiceVersionAnalyzerSkipsCopiedCSVs(t *testing.T) {
+	// OLM copies a CSV into every namespace its OperatorGroup targets. The
+	// copy carries the original's status with reason Copied and the
+	// olm.copiedFrom label, so a failed operator shows up once per namespace.
+	original := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "operators.coreos.com/v1alpha1",
+			"kind":       "ClusterServiceVersion",
+			"metadata": map[string]any{
+				"name":      "etcdoperator.v0.9.4",
+				"namespace": "operators",
+			},
+			"status": map[string]any{
+				"phase":   "Failed",
+				"reason":  "InstallCheckFailed",
+				"message": "install timeout",
+			},
+		},
+	}
+	copied := func(ns string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "operators.coreos.com/v1alpha1",
+				"kind":       "ClusterServiceVersion",
+				"metadata": map[string]any{
+					"name":      "etcdoperator.v0.9.4",
+					"namespace": ns,
+					"labels":    map[string]any{"olm.copiedFrom": "operators"},
+				},
+				"status": map[string]any{
+					"phase":   "Failed",
+					"reason":  "Copied",
+					"message": "The operator is running in operators but is managing this namespace",
+				},
+			},
+		}
+	}
+
+	listKinds := map[schema.GroupVersionResource]string{
+		{Group: "operators.coreos.com", Version: "v1alpha1", Resource: "clusterserviceversions"}: "ClusterServiceVersionList",
+	}
+	dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds,
+		original, copied("app1"), copied("app2"))
+
+	a := common.Analyzer{
+		Context: context.TODO(),
+		Client:  &kubernetes.Client{DynamicClient: dc},
+	}
+
+	res, err := (ClusterServiceVersionAnalyzer{}).Analyze(a)
+	if err != nil {
+		t.Fatalf("Analyze error: %v", err)
+	}
+	if len(res) != 1 {
+		t.Fatalf("expected 1 result, got %d: %#v", len(res), res)
+	}
+	if res[0].Name != "operators/etcdoperator.v0.9.4" {
+		t.Fatalf("expected the original CSV to be reported, got %q", res[0].Name)
+	}
+}
