@@ -34,8 +34,15 @@ func (SubscriptionAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) 
 		conds, _, _ := unstructured.NestedSlice(item.Object, "status", "conditions")
 
 		var failures []common.Failure
-		if state == "" || state == "UpgradePending" || state == "UpgradeAvailable" {
-			msg := "subscription not at latest"
+		var msg string
+		switch state {
+		case "", "UpgradePending", "UpgradeAvailable":
+			msg = "subscription not at latest"
+		case "UpgradeFailed":
+			// OLM sets this state when the Subscription's InstallPlan fails.
+			msg = "subscription upgrade failed"
+		}
+		if msg != "" {
 			if c := pickWorstCondition(conds); c != "" {
 				msg += "; " + c
 			}
