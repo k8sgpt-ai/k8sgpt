@@ -185,19 +185,35 @@ func TestClusterServiceVersionAnalyzerSkipsCopiedCSVs(t *testing.T) {
 	dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds,
 		original, copied("app1"), copied("app2"))
 
-	a := common.Analyzer{
-		Context: context.TODO(),
-		Client:  &kubernetes.Client{DynamicClient: dc},
+	tests := []struct {
+		name      string
+		namespace string
+		want      string
+	}{
+		// Across all namespaces the original is reported once.
+		{"all namespaces", "", "operators/etcdoperator.v0.9.4"},
+		// A namespaced run sees only the copy, which must still be reported.
+		{"namespace with a copy", "app1", "app1/etcdoperator.v0.9.4"},
+		{"namespace with the original", "operators", "operators/etcdoperator.v0.9.4"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := common.Analyzer{
+				Context:   context.TODO(),
+				Client:    &kubernetes.Client{DynamicClient: dc},
+				Namespace: tt.namespace,
+			}
 
-	res, err := (ClusterServiceVersionAnalyzer{}).Analyze(a)
-	if err != nil {
-		t.Fatalf("Analyze error: %v", err)
-	}
-	if len(res) != 1 {
-		t.Fatalf("expected 1 result, got %d: %#v", len(res), res)
-	}
-	if res[0].Name != "operators/etcdoperator.v0.9.4" {
-		t.Fatalf("expected the original CSV to be reported, got %q", res[0].Name)
+			res, err := (ClusterServiceVersionAnalyzer{}).Analyze(a)
+			if err != nil {
+				t.Fatalf("Analyze error: %v", err)
+			}
+			if len(res) != 1 {
+				t.Fatalf("expected 1 result, got %d: %#v", len(res), res)
+			}
+			if res[0].Name != tt.want {
+				t.Fatalf("expected %q to be reported, got %q", tt.want, res[0].Name)
+			}
+		})
 	}
 }

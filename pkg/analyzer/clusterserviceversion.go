@@ -33,8 +33,10 @@ func (ClusterServiceVersionAnalyzer) Analyze(a common.Analyzer) ([]common.Result
 		// OLM copies a CSV into every namespace its OperatorGroup targets.
 		// A copy mirrors the original's status, so reporting it would repeat
 		// the original's failure once per namespace with the reason "Copied"
-		// instead of the real one. The original is still reported.
-		if isCopiedCSV(item) {
+		// instead of the real one. Skip copies only when every namespace is
+		// analyzed, where the original is reported; a run limited to one
+		// namespace may see only the copy.
+		if a.Namespace == "" && isCopiedCSV(item) {
 			continue
 		}
 
