@@ -173,3 +173,66 @@ func TestSubscriptionAnalyzerReportsUpgradeFailed(t *testing.T) {
 		t.Fatalf("failure text = %q, want %q", got, want)
 	}
 }
+
+func TestSubscriptionAnalyzerReportsResolutionFailedAtLatestKnown(t *testing.T) {
+	newSub := func(name string, conds ...any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "operators.coreos.com/v1alpha1",
+				"kind":       "Subscription",
+				"metadata": map[string]any{
+					"name":      name,
+					"namespace": "ns1",
+				},
+				"status": map[string]any{
+					"state":      "AtLatestKnown",
+					"conditions": conds,
+				},
+			},
+		}
+	}
+	healthy := map[string]any{
+		"type":    "CatalogSourcesUnhealthy",
+		"status":  "False",
+		"reason":  "AllCatalogSourcesHealthy",
+		"message": "all available catalogsources are healthy",
+	}
+	// OLM keeps the state at AtLatestKnown when dependency resolution
+	// for the namespace fails and only sets ResolutionFailed=True.
+	failed := newSub("etcd", healthy, map[string]any{
+		"type":    "ResolutionFailed",
+		"status":  "True",
+		"reason":  "ConstraintsNotSatisfiable",
+		"message": "constraints not satisfiable: bundle etcdoperator.v0.9.4 requires an operator providing an API with group: etcd.database.coreos.com, version: v1beta2, kind: EtcdBackup",
+	})
+	resolved := newSub("prometheus", healthy, map[string]any{
+		"type":   "ResolutionFailed",
+		"status": "False",
+	})
+	ok := newSub("ok", healthy)
+
+	listKinds := map[schema.GroupVersionResource]string{
+		{Group: "operators.coreos.com", Version: "v1alpha1", Resource: "subscriptions"}: "SubscriptionList",
+	}
+	dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, failed, resolved, ok)
+
+	a := common.Analyzer{
+		Context: context.TODO(),
+		Client:  &kubernetes.Client{DynamicClient: dc},
+	}
+
+	res, err := (SubscriptionAnalyzer{}).Analyze(a)
+	if err != nil {
+		t.Fatalf("Analyze error: %v", err)
+	}
+	if len(res) != 1 || len(res[0].Error) != 1 {
+		t.Fatalf("expected 1 result with 1 failure, got %#v", res)
+	}
+	if res[0].Name != "ns1/etcd" {
+		t.Fatalf("result name = %q, want %q", res[0].Name, "ns1/etcd")
+	}
+	want := `state="AtLatestKnown": subscription resolution failed; ConstraintsNotSatisfiable: constraints not satisfiable: bundle etcdoperator.v0.9.4 requires an operator providing an API with group: etcd.database.coreos.com, version: v1beta2, kind: EtcdBackup`
+	if got := res[0].Error[0].Text; got != want {
+		t.Fatalf("failure text = %q, want %q", got, want)
+	}
+}
