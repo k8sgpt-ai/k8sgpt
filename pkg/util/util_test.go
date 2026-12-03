@@ -93,6 +93,54 @@ func TestFetchLatestEventScopesToObjectIdentity(t *testing.T) {
 	)
 }
 
+func TestFetchLatestEventUsesEventTimeAndSeries(t *testing.T) {
+	pod := v1.ObjectReference{Kind: "Pod", Namespace: "default", Name: "web"}
+	legacy := &v1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "legacy", Namespace: "default"},
+		InvolvedObject: pod,
+		Reason:         "Scheduled",
+		FirstTimestamp: metav1.NewTime(time.Unix(100, 0)),
+		LastTimestamp:  metav1.NewTime(time.Unix(100, 0)),
+	}
+	tests := []struct {
+		name  string
+		event *v1.Event
+	}{
+		{
+			// Events written through the events.k8s.io API set only eventTime.
+			name: "eventTime only",
+			event: &v1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "newer", Namespace: "default"},
+				InvolvedObject: pod,
+				Reason:         "FailedMount",
+				EventTime:      metav1.NewMicroTime(time.Unix(200, 0)),
+			},
+		},
+		{
+			// A repeated events.k8s.io event keeps its first eventTime and records the latest occurrence in series.
+			name: "series lastObservedTime",
+			event: &v1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "newer", Namespace: "default"},
+				InvolvedObject: pod,
+				Reason:         "FailedMount",
+				EventTime:      metav1.NewMicroTime(time.Unix(50, 0)),
+				Series:         &v1.EventSeries{Count: 3, LastObservedTime: metav1.NewMicroTime(time.Unix(200, 0))},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kubeClient := &kubernetes.Client{Client: fake.NewSimpleClientset(legacy.DeepCopy(), tt.event)}
+
+			event, err := FetchLatestEvent(context.Background(), kubeClient, pod)
+
+			require.NoError(t, err)
+			require.NotNil(t, event)
+			require.Equal(t, "newer", event.Name)
+		})
+	}
+}
+
 func TestGetParent(t *testing.T) {
 	ownerName := "test-name"
 	namespace := "test"
