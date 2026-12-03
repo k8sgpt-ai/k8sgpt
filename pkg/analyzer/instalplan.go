@@ -36,6 +36,12 @@ func (InstallPlanAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		if phase != "" && phase != "Complete" {
 			reason := firstCondStr(&item, "reason")
 			msg := firstCondStr(&item, "message")
+			if msg == "" {
+				// While OLM keeps retrying a failing plan it leaves the phase at
+				// Installing, sets no condition and records the error only in
+				// status.message.
+				msg, _, _ = unstructured.NestedString(item.Object, "status", "message")
+			}
 			switch {
 			case reason != "" && msg != "":
 				failures = append(failures, common.Failure{Text: fmt.Sprintf("phase=%q: %s: %s", phase, reason, msg)})
