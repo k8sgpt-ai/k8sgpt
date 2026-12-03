@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
@@ -678,4 +679,93 @@ func hasMaskedSensitive(sensitive []common.Sensitive, value string) bool {
 		}
 	}
 	return false
+}
+
+// A backendRef's namespace names where the Service lives; only an unset
+// namespace means the route's own. The Service must be looked up there, not
+// in the route's namespace.
+func TestHTTPRouteBackendRefNamespace(t *testing.T) {
+	namespace := func(s string) *gtwapi.Namespace {
+		ns := gtwapi.Namespace(s)
+		return &ns
+	}
+	service := func(ns string, port int32) *corev1.Service {
+		return &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: "foobackend", Namespace: ns},
+			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: port}}},
+		}
+	}
+	tests := []struct {
+		name             string
+		backendNamespace *gtwapi.Namespace
+		port             gtwapi.PortNumber
+		services         []runtime.Object
+		want             []string
+	}{
+		{
+			name:             "service exists in the backendRef namespace",
+			backendNamespace: namespace("backend"),
+			port:             80,
+			services:         []runtime.Object{service("backend", 80)},
+		},
+		{
+			name:             "service only exists in the route namespace",
+			backendNamespace: namespace("backend"),
+			port:             80,
+			services:         []runtime.Object{service("default", 80)},
+			want:             []string{"HTTPRoute uses the Service 'backend/foobackend' which does not exist."},
+		},
+		{
+			name:             "port is checked against the service in the backendRef namespace",
+			backendNamespace: namespace("backend"),
+			port:             1027,
+			services:         []runtime.Object{service("backend", 80), service("default", 1027)},
+			want:             []string{"HTTPRoute's backend service 'foobackend' is using port '1027' but the corresponding K8s service 'backend/foobackend' isn't configured with the same port."},
+		},
+		{
+			name:     "unset namespace means the route namespace",
+			port:     80,
+			services: []runtime.Object{service("default", 80)},
+		},
+		{
+			name:             "empty namespace means the route namespace",
+			backendNamespace: namespace(""),
+			port:             80,
+			services:         []runtime.Object{service("default", 80)},
+		},
+	}
+
+	s := scheme.Scheme
+	if err := gtwapi.Install(s); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := tt.port
+			route := BuildHTTPRoute("foobackend", "gatewayname", "default", &port, "default")
+			route.Spec.Rules[0].BackendRefs[0].Namespace = tt.backendNamespace
+			gateway := BuildRouteGateway("default", "gatewayname", "Same")
+			objects := append([]runtime.Object{&route, &gateway}, tt.services...)
+			fakeClient := fakeclient.NewClientBuilder().WithScheme(s).WithRuntimeObjects(objects...).Build()
+
+			results, err := HTTPRouteAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{CtrlClient: fakeClient},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("failures = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }
