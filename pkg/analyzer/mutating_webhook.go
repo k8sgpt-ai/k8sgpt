@@ -19,6 +19,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -100,7 +101,18 @@ func (MutatingWebhookAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 				return nil, err
 			}
 
-			if len(pods.Items) == 0 {
+			// A pod that ran to completion, such as a finished Job pod that
+			// shares the selector, is never a Service endpoint and says nothing
+			// about the webhook's receivers.
+			var activePods []corev1.Pod
+			for _, pod := range pods.Items {
+				if pod.Status.Phase == corev1.PodSucceeded {
+					continue
+				}
+				activePods = append(activePods, pod)
+			}
+
+			if len(activePods) == 0 {
 				failures = append(failures, common.Failure{
 					Text:          fmt.Sprintf("No active pods found within service %s as mapped to by Mutating Webhook %s", svc.Name, webhook.Name),
 					KubernetesDoc: apiDoc.GetApiDocV2("webhooks.clientConfig.service"),
@@ -113,7 +125,7 @@ func (MutatingWebhookAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 				})
 
 			}
-			for _, pod := range pods.Items {
+			for _, pod := range activePods {
 				if pod.Status.Phase != "Running" {
 					doc := apiDoc.GetApiDocV2("webhooks")
 					failures = append(failures, common.Failure{
