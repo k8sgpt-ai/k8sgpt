@@ -9,11 +9,15 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gtwapi "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -767,5 +771,51 @@ func TestHTTPRouteBackendRefNamespace(t *testing.T) {
 				t.Fatalf("failures = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestHTTPRouteBackendGetErrorIsNotCheckedAgainstPreviousService(t *testing.T) {
+	s := scheme.Scheme
+	if err := gtwapi.Install(s); err != nil {
+		t.Fatal(err)
+	}
+	port := gtwapi.PortNumber(80)
+	route := BuildHTTPRoute("foobackend", "gatewayname", "default", &port, "default")
+	// A second backend in a namespace the user's RBAC doesn't cover, on a port
+	// the first backend's Service doesn't expose.
+	otherNamespace := gtwapi.Namespace("backend")
+	otherPort := gtwapi.PortNumber(1027)
+	otherBackend := route.Spec.Rules[0].BackendRefs[0].DeepCopy()
+	otherBackend.Namespace = &otherNamespace
+	otherBackend.Port = &otherPort
+	route.Spec.Rules[0].BackendRefs = append(route.Spec.Rules[0].BackendRefs, *otherBackend)
+	gateway := BuildRouteGateway("default", "gatewayname", "Same")
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "foobackend", Namespace: "default"},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
+	}
+	fakeClient := fakeclient.NewClientBuilder().
+		WithScheme(s).
+		WithRuntimeObjects(&route, &gateway, service).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c ctrl.WithWatch, key ctrl.ObjectKey, obj ctrl.Object, opts ...ctrl.GetOption) error {
+				if _, ok := obj.(*corev1.Service); ok && key.Namespace == "backend" {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "services"}, key.Name, nil)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	results, err := HTTPRouteAnalyzer{}.Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{CtrlClient: fakeClient},
+		Context:   context.Background(),
+		Namespace: "default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("results = %+v, want none", results)
 	}
 }

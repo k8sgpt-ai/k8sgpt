@@ -201,6 +201,11 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 							},
 						},
 					})
+				} else if err != nil {
+					// Any other error (e.g. Forbidden when RBAC doesn't cover the
+					// backend's namespace) leaves `service` holding the previous
+					// backend's Service, so there is nothing to check the port against.
+					continue
 				} else {
 					// Port is optional on a backendRef; skip the port check when
 					// it is unset rather than dereferencing a nil pointer.
