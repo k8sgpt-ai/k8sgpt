@@ -176,18 +176,24 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// Check if the Backends are valid services and ports are matching with services Ports
 		for _, rule := range route.Spec.Rules {
 			for _, backend := range rule.BackendRefs {
-				err := client.Get(a.Context, ctrl.ObjectKey{Namespace: route.Namespace, Name: string(backend.Name)}, service, &ctrl.GetOptions{})
+				// A backendRef may name a Service in another namespace (allowed by a
+				// ReferenceGrant there); only an unset namespace means the route's own.
+				backendNamespace := route.Namespace
+				if backend.Namespace != nil && *backend.Namespace != "" {
+					backendNamespace = string(*backend.Namespace)
+				}
+				err := client.Get(a.Context, ctrl.ObjectKey{Namespace: backendNamespace, Name: string(backend.Name)}, service, &ctrl.GetOptions{})
 				if errors.IsNotFound(err) {
 					failures = append(failures, common.Failure{
 						Text: fmt.Sprintf(
 							"HTTPRoute uses the Service '%s/%s' which does not exist.",
-							route.Namespace,
+							backendNamespace,
 							backend.Name,
 						),
 						Sensitive: []common.Sensitive{
 							{
-								Unmasked: route.Namespace,
-								Masked:   util.MaskString(route.Namespace),
+								Unmasked: backendNamespace,
+								Masked:   util.MaskString(backendNamespace),
 							},
 							{
 								Unmasked: string(backend.Name),
@@ -195,6 +201,11 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 							},
 						},
 					})
+				} else if err != nil {
+					// Any other error (e.g. Forbidden when RBAC doesn't cover the
+					// backend's namespace) leaves `service` holding the previous
+					// backend's Service, so there is nothing to check the port against.
+					continue
 				} else {
 					// Port is optional on a backendRef; skip the port check when
 					// it is unset rather than dereferencing a nil pointer.
