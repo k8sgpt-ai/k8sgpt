@@ -200,11 +200,13 @@ func deleteKedaResources(kClient v1alpha1.KedaV1alpha1Interface) error {
 
 func (k *Keda) AddAnalyzer(mergedMap *map[string]common.IAnalyzer) {
 	(*mergedMap)["ScaledObject"] = &ScaledObjectAnalyzer{}
+	(*mergedMap)["ScaledJob"] = &ScaledJobAnalyzer{}
 }
 
 func (k *Keda) GetAnalyzerName() []string {
 	return []string{
 		"ScaledObject",
+		"ScaledJob",
 	}
 }
 

@@ -44,6 +44,13 @@ const kedaAPIPrefix = "/apis/keda.sh/v1alpha1/"
 func newKedaServer(t *testing.T, scaledObjects []kedaSchema.ScaledObject,
 	triggerAuths []kedaSchema.TriggerAuthentication, clusterTriggerAuths []kedaSchema.ClusterTriggerAuthentication) *httptest.Server {
 	t.Helper()
+	return newKedaServerWithScaledJobs(t, scaledObjects, nil, triggerAuths, clusterTriggerAuths)
+}
+
+// newKedaServerWithScaledJobs is newKedaServer that also serves a ScaledJob list.
+func newKedaServerWithScaledJobs(t *testing.T, scaledObjects []kedaSchema.ScaledObject, scaledJobs []kedaSchema.ScaledJob,
+	triggerAuths []kedaSchema.TriggerAuthentication, clusterTriggerAuths []kedaSchema.ClusterTriggerAuthentication) *httptest.Server {
+	t.Helper()
 
 	tas := map[string]kedaSchema.TriggerAuthentication{}
 	for _, ta := range triggerAuths {
@@ -58,6 +65,10 @@ func newKedaServer(t *testing.T, scaledObjects []kedaSchema.ScaledObject,
 	soList := kedaSchema.ScaledObjectList{
 		TypeMeta: metav1.TypeMeta{Kind: "ScaledObjectList", APIVersion: "keda.sh/v1alpha1"},
 		Items:    scaledObjects,
+	}
+	sjList := kedaSchema.ScaledJobList{
+		TypeMeta: metav1.TypeMeta{Kind: "ScaledJobList", APIVersion: "keda.sh/v1alpha1"},
+		Items:    scaledJobs,
 	}
 
 	write := func(w http.ResponseWriter, code int, body any) {
@@ -95,6 +106,8 @@ func newKedaServer(t *testing.T, scaledObjects []kedaSchema.ScaledObject,
 			notFound(w, "clustertriggerauthentications", parts[1])
 		case parts[len(parts)-1] == "scaledobjects":
 			write(w, http.StatusOK, soList)
+		case parts[len(parts)-1] == "scaledjobs":
+			write(w, http.StatusOK, sjList)
 		default:
 			notFound(w, "unknown", r.URL.Path)
 		}
