@@ -124,7 +124,7 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 			})
 			// Skip an event whose message the Ready condition already carries:
 			// the condition check below reports it, and reporting both duplicates it.
-			if err == nil && evt != nil && evt.Type != "Normal" && !readyFalseIncludes(so, evt.Message) {
+			if err == nil && evt != nil && evt.Type != "Normal" && !readyFalseRepeats(so.Status.Conditions, evt.Message) {
 				failures = append(failures, common.Failure{
 					Text: evt.Message,
 					Sensitive: []common.Sensitive{
@@ -209,14 +209,19 @@ func scaledObjectStatusFailures(so kedaSchema.ScaledObject, targetResolved bool,
 	return failures
 }
 
-// readyFalseIncludes reports whether the ScaledObject's Ready condition is
-// False and its message contains the given message. KEDA often wraps the
-// scaler error in the condition, for example "failed to ensure HPA is
-// correctly created for ScaledObject: <scaler error>", while the Warning
-// Event carries only "<scaler error>".
-func readyFalseIncludes(so kedaSchema.ScaledObject, message string) bool {
-	ready := so.Status.Conditions.GetReadyCondition()
-	return ready.IsFalse() && message != "" && strings.Contains(ready.Message, message)
+// readyFalseRepeats reports whether a ScaledObject's or ScaledJob's Ready
+// condition is False and says the same as the given Event message, one
+// containing the other. KEDA often wraps the scaler error in the condition,
+// for example "failed to ensure HPA is correctly created for ScaledObject:
+// <scaler error>", while the Warning Event carries only "<scaler error>"; for
+// a failed Job it is the other way round ("Failed to create job <name>-:
+// <error>" in the Event, "<error>" in the condition).
+func readyFalseRepeats(conditions kedaSchema.Conditions, message string) bool {
+	ready := conditions.GetReadyCondition()
+	if !ready.IsFalse() || message == "" || ready.Message == "" {
+		return false
+	}
+	return strings.Contains(ready.Message, message) || strings.Contains(message, ready.Message)
 }
 
 type PodInfo interface {

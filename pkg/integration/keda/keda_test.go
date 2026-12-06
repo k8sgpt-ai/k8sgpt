@@ -173,12 +173,13 @@ func TestKeda_GetNamespace_NilHelm(t *testing.T) {
 func TestKeda_GetAnalyzerName(t *testing.T) {
 	k := &Keda{}
 	names := k.GetAnalyzerName()
-	assert.Equal(t, []string{"ScaledObject"}, names)
+	assert.Equal(t, []string{"ScaledObject", "ScaledJob"}, names)
 }
 
 func TestKeda_OwnsAnalyzer(t *testing.T) {
 	k := &Keda{}
 	assert.True(t, k.OwnsAnalyzer("ScaledObject"))
+	assert.True(t, k.OwnsAnalyzer("ScaledJob"))
 	assert.False(t, k.OwnsAnalyzer("Pod"))
 }
 
@@ -187,6 +188,7 @@ func TestKeda_AddAnalyzer(t *testing.T) {
 	mergedMap := make(map[string]common.IAnalyzer)
 	k.AddAnalyzer(&mergedMap)
 	assert.Contains(t, mergedMap, "ScaledObject")
+	assert.Contains(t, mergedMap, "ScaledJob")
 }
 
 func TestKeda_InitHelmClient_AlreadySet(t *testing.T) {
