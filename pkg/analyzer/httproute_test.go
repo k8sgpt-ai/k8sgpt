@@ -902,3 +902,60 @@ func TestHTTPRouteParentRefGroupKind(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPRouteGatewayGetErrorIsNotCheckedAgainstPreviousGateway(t *testing.T) {
+	s := scheme.Scheme
+	if err := gtwapi.Install(s); err != nil {
+		t.Fatal(err)
+	}
+	port := gtwapi.PortNumber(80)
+	// The first parent Gateway only admits routes from its own namespace, so
+	// the route is rightly reported once for it.
+	route := BuildHTTPRoute("foobackend", "gatewayname", "differentnamespace", &port, "default")
+	// The second parent Gateway lives in a namespace the user's RBAC doesn't
+	// cover, so it can't be read and must not be checked at all.
+	restricted := gtwapi.Namespace("restricted")
+	route.Spec.ParentRefs = append(route.Spec.ParentRefs, gtwapi.ParentReference{
+		Name:      "gatewayname",
+		Namespace: &restricted,
+	})
+	gateway := BuildRouteGateway("differentnamespace", "gatewayname", "Same")
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "foobackend", Namespace: "default"},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
+	}
+	fakeClient := fakeclient.NewClientBuilder().
+		WithScheme(s).
+		WithRuntimeObjects(&route, &gateway, service).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c ctrl.WithWatch, key ctrl.ObjectKey, obj ctrl.Object, opts ...ctrl.GetOption) error {
+				if _, ok := obj.(*gtwapi.Gateway); ok && key.Namespace == "restricted" {
+					return apierrors.NewForbidden(schema.GroupResource{Group: gtwapi.GroupName, Resource: "gateways"}, key.Name, nil)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	results, err := HTTPRouteAnalyzer{}.Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{CtrlClient: fakeClient},
+		Context:   context.Background(),
+		Namespace: "default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for _, result := range results {
+		for _, failure := range result.Error {
+			got = append(got, failure.Text)
+		}
+	}
+	want := []string{
+		"HTTPRoute 'default/foohttproute' is deployed in a different namespace from Gateway 'differentnamespace/gatewayname' which only allows HTTPRoutes from its namespace.",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("failures = %q, want %q", got, want)
+	}
+}
