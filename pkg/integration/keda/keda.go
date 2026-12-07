@@ -2,6 +2,7 @@ package keda
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -15,7 +16,11 @@ import (
 	"github.com/kedacore/keda/v2/pkg/generated/clientset/versioned/typed/keda/v1alpha1"
 	helmclient "github.com/mittwald/go-helm-client"
 	"github.com/spf13/viper"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/repo"
+	"helm.sh/helm/v3/pkg/storage/driver"
+	"k8s.io/client-go/rest"
 )
 
 var (
@@ -27,7 +32,11 @@ var (
 )
 
 type Keda struct {
+	// helm, when set, is used for every namespace (see WithHelmClient).
 	helm helmclient.Client
+	// newHelm and listReleases replace the cluster-backed defaults in tests.
+	newHelm      func(namespace string) (helmclient.Client, error)
+	listReleases func() ([]*release.Release, error)
 }
 
 func getEnv(key, defaultValue string) string {
@@ -38,14 +47,11 @@ func getEnv(key, defaultValue string) string {
 	return value
 }
 
+// NewKeda returns the KEDA integration. Its Helm client is created when it is
+// needed, so it uses the --kubeconfig and --kubecontext flags, which are not
+// parsed yet when the integration is registered.
 func NewKeda() *Keda {
-	helmClient, err := helmclient.New(&helmclient.Options{})
-	if err != nil {
-		return &Keda{}
-	}
-	return &Keda{
-		helm: helmClient,
-	}
+	return &Keda{}
 }
 
 // WithHelmClient overrides the helm client (useful for testing)
@@ -54,19 +60,39 @@ func (k *Keda) WithHelmClient(client helmclient.Client) *Keda {
 	return k
 }
 
-func (k *Keda) initHelmClient() error {
-	if k.helm == nil {
-		helmClient, err := helmclient.New(&helmclient.Options{})
-		if err != nil {
-			return err
-		}
-		k.helm = helmClient
+// helmClient returns a Helm client for the given namespace on the cluster
+// selected by --kubeconfig and --kubecontext. Helm stores the release record
+// in that namespace, so it matches the namespace KEDA is installed into.
+func (k *Keda) helmClient(namespace string) (helmclient.Client, error) {
+	if k.helm != nil {
+		return k.helm, nil
 	}
-	return nil
+	if k.newHelm != nil {
+		return k.newHelm(namespace)
+	}
+	restConfig, err := kubeRestConfig()
+	if err != nil {
+		return nil, err
+	}
+	return helmclient.NewClientFromRestConf(&helmclient.RestConfClientOptions{
+		Options:    &helmclient.Options{Namespace: namespace},
+		RestConfig: restConfig,
+	})
+}
+
+// kubeRestConfig returns the REST config for the cluster selected by
+// --kubeconfig and --kubecontext.
+func kubeRestConfig() (*rest.Config, error) {
+	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	if err != nil {
+		return nil, fmt.Errorf("initialising kubernetes client: %w", err)
+	}
+	return client.GetConfig(), nil
 }
 
 func (k *Keda) Deploy(namespace string) error {
-	if err := k.initHelmClient(); err != nil {
+	helm, err := k.helmClient(namespace)
+	if err != nil {
 		return err
 	}
 
@@ -76,7 +102,7 @@ func (k *Keda) Deploy(namespace string) error {
 		URL:  Repo,
 	}
 	// Add a chart-repository to the client.
-	if err := k.helm.AddOrUpdateChartRepo(chartRepo); err != nil {
+	if err := helm.AddOrUpdateChartRepo(chartRepo); err != nil {
 		return err
 	}
 
@@ -92,9 +118,9 @@ func (k *Keda) Deploy(namespace string) error {
 		CreateNamespace: true,
 	}
 
-	// Install a chart release.
-	// Note that helmclient.Options.Namespace should ideally match the namespace in chartSpec.Namespace.
-	if _, err := k.helm.InstallOrUpgradeChart(context.Background(), &chartSpec, nil); err != nil {
+	// Install a chart release. The Helm client stores the release record in
+	// the same namespace (see helmClient).
+	if _, err := helm.InstallOrUpgradeChart(context.Background(), &chartSpec, nil); err != nil {
 		return err
 	}
 
@@ -102,9 +128,6 @@ func (k *Keda) Deploy(namespace string) error {
 }
 
 func (k *Keda) UnDeploy(namespace string) error {
-	if err := k.initHelmClient(); err != nil {
-		return err
-	}
 	kubecontext := viper.GetString("kubecontext")
 	kubeconfig := viper.GetString("kubeconfig")
 	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
@@ -124,20 +147,51 @@ func (k *Keda) UnDeploy(namespace string) error {
 		return err
 	}
 
-	chartSpec := helmclient.ChartSpec{
-		ReleaseName: ReleaseName,
-		ChartName:   fmt.Sprintf("%s/%s", RepoShortName, ChartName),
-		Namespace:   namespace,
-		UpgradeCRDs: true,
-		Wait:        false,
-		Timeout:     300,
+	return k.uninstallRelease(namespace, kedaNamespace, "")
+}
+
+// uninstallRelease uninstalls the release from every one of the given
+// namespaces whose Helm storage holds it. UnDeploy passes the namespace it was
+// given, the namespace KEDA was installed into, and "" for the kubeconfig's
+// default namespace, where K8sGPT stored the release record before it passed
+// the namespace to Helm. A cluster upgraded from such a version can hold a
+// record in both places; both are removed.
+func (k *Keda) uninstallRelease(namespaces ...string) error {
+	tried := map[string]bool{}
+	uninstalled := false
+	var notFound error
+	for _, namespace := range namespaces {
+		if tried[namespace] {
+			continue
+		}
+		tried[namespace] = true
+
+		helm, err := k.helmClient(namespace)
+		if err != nil {
+			return err
+		}
+		chartSpec := helmclient.ChartSpec{
+			ReleaseName: ReleaseName,
+			ChartName:   fmt.Sprintf("%s/%s", RepoShortName, ChartName),
+			Namespace:   namespace,
+			UpgradeCRDs: true,
+			Wait:        false,
+			Timeout:     300,
+		}
+		err = helm.UninstallRelease(&chartSpec)
+		switch {
+		case err == nil:
+			uninstalled = true
+		case errors.Is(err, driver.ErrReleaseNotFound):
+			notFound = err
+		default:
+			return err
+		}
 	}
-	// Uninstall the chart release.
-	// Note that helmclient.Options.Namespace should ideally match the namespace in chartSpec.Namespace.
-	if err := k.helm.UninstallRelease(&chartSpec); err != nil {
-		return err
+	if uninstalled {
+		return nil
 	}
-	return nil
+	return notFound
 }
 
 func deleteKedaResources(kClient v1alpha1.KedaV1alpha1Interface) error {
@@ -210,11 +264,11 @@ func (k *Keda) GetAnalyzerName() []string {
 	}
 }
 
+// GetNamespace returns the namespace KEDA was installed into. It looks in every
+// namespace, as `helm list --all-namespaces` does, so it finds the release
+// both where it is stored now and where older K8sGPT versions stored it.
 func (k *Keda) GetNamespace() (string, error) {
-	if k.helm == nil {
-		return "", status.Error(codes.NotFound, "keda release not found")
-	}
-	releases, err := k.helm.ListDeployedReleases()
+	releases, err := k.deployedReleases()
 	if err != nil {
 		return "", err
 	}
@@ -224,6 +278,30 @@ func (k *Keda) GetNamespace() (string, error) {
 		}
 	}
 	return "", status.Error(codes.NotFound, "keda release not found")
+}
+
+// deployedReleases lists deployed Helm releases in every namespace of the
+// cluster selected by --kubeconfig and --kubecontext.
+func (k *Keda) deployedReleases() ([]*release.Release, error) {
+	if k.helm != nil {
+		return k.helm.ListDeployedReleases()
+	}
+	if k.listReleases != nil {
+		return k.listReleases()
+	}
+	restConfig, err := kubeRestConfig()
+	if err != nil {
+		return nil, err
+	}
+	cfg := new(action.Configuration)
+	getter := helmclient.NewRESTClientGetter("", nil, restConfig)
+	if err := cfg.Init(getter, "", os.Getenv("HELM_DRIVER"), func(string, ...interface{}) {}); err != nil {
+		return nil, err
+	}
+	list := action.NewList(cfg)
+	list.AllNamespaces = true
+	list.StateMask = action.ListDeployed
+	return list.Run()
 }
 
 func (k *Keda) OwnsAnalyzer(analyzer string) bool {
