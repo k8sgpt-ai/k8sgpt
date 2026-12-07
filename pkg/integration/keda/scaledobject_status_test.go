@@ -167,6 +167,23 @@ func TestScaledObjectStatusChecks(t *testing.T) {
 			},
 		},
 		{
+			name: "a warning event that contains the ready false message is reported once",
+			so:   withConditions(cpuScaledObject("example", "default"), readyFalse),
+			objects: []runtime.Object{
+				healthyDeployment("example", "default"),
+				&corev1.Event{
+					ObjectMeta:     metav1.ObjectMeta{Name: "example.event", Namespace: "default"},
+					InvolvedObject: corev1.ObjectReference{Kind: "ScaledObject", Name: "example", Namespace: "default"},
+					LastTimestamp:  metav1.Now(),
+					Type:           "Warning",
+					Message:        "scaler failed: " + triggerErrorMessage,
+				},
+			},
+			want: []string{
+				"ScaledObject default/example is not ready (TriggerError): " + triggerErrorMessage,
+			},
+		},
+		{
 			name: "fallback true is reported",
 			so: withConditions(cpuScaledObject("example", "default"),
 				kedaSchema.Condition{Type: kedaSchema.ConditionReady, Status: metav1.ConditionTrue},
