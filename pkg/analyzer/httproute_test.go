@@ -819,3 +819,86 @@ func TestHTTPRouteBackendGetErrorIsNotCheckedAgainstPreviousService(t *testing.T
 		t.Fatalf("results = %+v, want none", results)
 	}
 }
+
+func TestHTTPRouteParentRefGroupKind(t *testing.T) {
+	group := func(s string) *gtwapi.Group {
+		g := gtwapi.Group(s)
+		return &g
+	}
+	kind := func(s string) *gtwapi.Kind {
+		k := gtwapi.Kind(s)
+		return &k
+	}
+	tests := []struct {
+		name  string
+		group *gtwapi.Group
+		kind  *gtwapi.Kind
+		want  []string
+	}{
+		{
+			name: "unset group and kind default to a Gateway",
+			want: []string{"HTTPRoute uses the Gateway 'default/mesh-svc' which does not exist in the same namespace."},
+		},
+		{
+			name:  "explicit Gateway is checked",
+			group: group(gtwapi.GroupName),
+			kind:  kind("Gateway"),
+			want:  []string{"HTTPRoute uses the Gateway 'default/mesh-svc' which does not exist in the same namespace."},
+		},
+		{
+			name:  "GAMMA Service parent is not looked up as a Gateway",
+			group: group(""),
+			kind:  kind("Service"),
+		},
+		{
+			name:  "Gateway kind in another group is not looked up as a Gateway",
+			group: group("example.com"),
+			kind:  kind("Gateway"),
+		},
+	}
+
+	s := scheme.Scheme
+	if err := gtwapi.Install(s); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := gtwapi.PortNumber(80)
+			route := BuildHTTPRoute("foobackend", "mesh-svc", "default", &port, "default")
+			route.Spec.ParentRefs[0].Group = tt.group
+			route.Spec.ParentRefs[0].Kind = tt.kind
+			objects := []runtime.Object{
+				&route,
+				// The parent Service of a GAMMA route, which is also the backend.
+				&corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: "mesh-svc", Namespace: "default"},
+					Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
+				},
+				&corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: "foobackend", Namespace: "default"},
+					Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
+				},
+			}
+			fakeClient := fakeclient.NewClientBuilder().WithScheme(s).WithRuntimeObjects(objects...).Build()
+
+			results, err := HTTPRouteAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{CtrlClient: fakeClient},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("failures = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

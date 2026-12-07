@@ -69,6 +69,12 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// TODO: when meshes and ClusterIp options are adopted we can add more checks
 		// e.g Service Port matching
 		for _, gtwref := range route.Spec.ParentRefs {
+			// Only Gateway parents are checked here. A parentRef can also
+			// point to a Service (GAMMA, service mesh routing), which must
+			// not be looked up as a Gateway.
+			if !isGatewayParentRef(gtwref) {
+				continue
+			}
 			namespace := route.Namespace
 			if gtwref.Namespace != nil {
 				namespace = string(*gtwref.Namespace)
@@ -264,6 +270,18 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 	}
 	return a.Results, nil
 
+}
+
+// isGatewayParentRef reports whether ref points to a Gateway. Group and Kind
+// default to gateway.networking.k8s.io and Gateway when unset.
+func isGatewayParentRef(ref gtwapi.ParentReference) bool {
+	if ref.Group != nil && string(*ref.Group) != gtwapi.GroupName {
+		return false
+	}
+	if ref.Kind != nil && string(*ref.Kind) != "Gateway" {
+		return false
+	}
+	return true
 }
 
 // httpRouteNamespaceMatchesSelector reports whether namespaceName's labels
