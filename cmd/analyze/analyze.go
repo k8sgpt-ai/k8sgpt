@@ -80,8 +80,8 @@ var AnalyzeCmd = &cobra.Command{
 			kubeQPS,
 			kubeBurst,
 		)
-		// Set after construction so NewAnalysis keeps its signature and the server
-		// and MCP callers are untouched by this change.
+		// Pass the configured rate limits down to NewAnalysis; the server and
+		// MCP callers do the same with their own configuration.
 		if config != nil {
 			config.ResourceName = resourceName
 		}
