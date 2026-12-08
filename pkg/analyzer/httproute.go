@@ -98,6 +98,11 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 						},
 					},
 				})
+			} else if err != nil {
+				// Any other error (e.g. Forbidden when RBAC doesn't cover the
+				// Gateway's namespace) leaves `gtw` holding the previously read
+				// Gateway, so there are no listeners to check the route against.
+				continue
 			} else {
 				// Check if the aforementioned Gateway allows the HTTPRoutes from the route's namespace
 				for _, listener := range gtw.Spec.Listeners {
