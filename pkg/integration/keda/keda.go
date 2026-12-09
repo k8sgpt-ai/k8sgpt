@@ -156,6 +156,12 @@ func (k *Keda) UnDeploy(namespace string) error {
 // default namespace, where K8sGPT stored the release record before it passed
 // the namespace to Helm. A cluster upgraded from such a version can hold a
 // record in both places; both are removed.
+//
+// For "", go-helm-client takes the namespace from Helm's own environment
+// (HELM_NAMESPACE, or the current context of the default kubeconfig), not from
+// --kubeconfig or --kubecontext. Earlier versions resolved it the same way, so
+// this finds their record as long as the default kubeconfig's namespace has
+// not changed since KEDA was installed.
 func (k *Keda) uninstallRelease(namespaces ...string) error {
 	tried := map[string]bool{}
 	uninstalled := false
