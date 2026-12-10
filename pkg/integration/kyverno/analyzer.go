@@ -15,7 +15,10 @@ package kyverno
 
 import (
 	"fmt"
+	"sort"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
@@ -24,131 +27,132 @@ import (
 	"github.com/kyverno/policy-reporter-kyverno-plugin/pkg/crd/api/policyreport/v1alpha2"
 )
 
-//	"github.com/kyverno/policy-reporter-kyverno-plugin/pkg/crd/api/policyreport/v1alpha2"
-
 type KyvernoAnalyzer struct {
 	policyReportAnalysis  bool
 	clusterReportAnalysis bool
 }
 
-func (KyvernoAnalyzer) analyzePolicyReports(a common.Analyzer) ([]common.Result, error) {
-	result := &v1alpha2.PolicyReportList{}
-	client := a.Client.CtrlClient
-
-	if err := client.List(a.Context, result, &ctrl.ListOptions{Namespace: a.Namespace}); err != nil {
-		return nil, err
-	}
-
-	// Find criticals and get CVE
-	var preAnalysis = map[string]common.PreAnalysis{}
-
-	for _, report := range result.Items {
-
-		// For each pod there may be multiple vulnerabilities
-		var failures []common.Failure
-		for _, vuln := range report.Results {
-			if vuln.Result == "fail" {
-				// get the vulnerability ID
-				// get the vulnerability description
-				failures = append(failures, common.Failure{
-					Text:      fmt.Sprintf("policy failure: %s (message: %s)", vuln.Policy, vuln.Message),
-					Sensitive: []common.Sensitive{},
-				})
-			}
-		}
-		if len(failures) > 0 {
-			preAnalysis[fmt.Sprintf("%s/%s", report.Namespace,
-				report.Name)] = common.PreAnalysis{
-				KyvernoPolicyReport: report,
-				FailureDetails:      failures,
-			}
-		}
-	}
-
-	for key, value := range preAnalysis {
-		var currentAnalysis = common.Result{
-			Kind:  "PolicyReport",
-			Name:  key,
-			Error: value.FailureDetails,
-		}
-
-		parent, _ := util.GetParent(a.Client, value.KyvernoPolicyReport.ObjectMeta)
-		currentAnalysis.ParentObject = parent
-		a.Results = append(a.Results, currentAnalysis)
-	}
-
-	return a.Results, nil
-
+// report holds the parts of a PolicyReport or ClusterPolicyReport the
+// analyzer reads, so both kinds go through the same code.
+type report struct {
+	meta    metav1.ObjectMeta
+	scope   *corev1.ObjectReference
+	results []v1alpha2.PolicyReportResult
 }
 
-func (t KyvernoAnalyzer) analyzeClusterPolicyReports(a common.Analyzer) ([]common.Result, error) {
-	result := &v1alpha2.ClusterPolicyReportList{}
-	client := a.Client.CtrlClient
-
-	if err := client.List(a.Context, result, &ctrl.ListOptions{}); err != nil {
+func (KyvernoAnalyzer) analyzePolicyReports(a common.Analyzer) ([]common.Result, error) {
+	list := &v1alpha2.PolicyReportList{}
+	if err := a.Client.CtrlClient.List(a.Context, list, &ctrl.ListOptions{Namespace: a.Namespace}); err != nil {
 		return nil, err
 	}
 
-	// Find criticals and get CVE
-	var preAnalysis = map[string]common.PreAnalysis{}
+	reports := make([]report, 0, len(list.Items))
+	for _, r := range list.Items {
+		reports = append(reports, report{meta: r.ObjectMeta, scope: r.Scope, results: r.Results})
+	}
+	return reportResults(a, "PolicyReport", reports), nil
+}
 
-	for _, report := range result.Items {
+func (KyvernoAnalyzer) analyzeClusterPolicyReports(a common.Analyzer) ([]common.Result, error) {
+	list := &v1alpha2.ClusterPolicyReportList{}
+	if err := a.Client.CtrlClient.List(a.Context, list, &ctrl.ListOptions{}); err != nil {
+		return nil, err
+	}
 
-		// For each pod there may be multiple vulnerabilities
-		var failures []common.Failure
-		for _, vuln := range report.Results {
-			if vuln.Result == "fail" {
-				// get the vulnerability ID
-				// get the vulnerability description
-				failures = append(failures, common.Failure{
-					Text:      fmt.Sprintf("policy failure: %s (message: %s)", vuln.Policy, vuln.Message),
-					Sensitive: []common.Sensitive{},
-				})
-			}
+	reports := make([]report, 0, len(list.Items))
+	for _, r := range list.Items {
+		reports = append(reports, report{meta: r.ObjectMeta, scope: r.Scope, results: r.Results})
+	}
+	return reportResults(a, "ClusterPolicyReport", reports), nil
+}
+
+// reportResults returns one result per resource with at least one fail or
+// error result, in a stable order.
+func reportResults(a common.Analyzer, kind string, reports []report) []common.Result {
+	byName := map[string]*common.Result{}
+	for _, r := range reports {
+		failures := reportFailures(r.results)
+		if len(failures) == 0 {
+			continue
 		}
-		if len(failures) > 0 {
-			preAnalysis[fmt.Sprintf("%s/%s", report.Namespace,
-				report.Name)] = common.PreAnalysis{
-				KyvernoClusterPolicyReport: report,
-				FailureDetails:             failures,
-			}
+
+		name := reportName(r)
+		if existing, ok := byName[name]; ok {
+			existing.Error = append(existing.Error, failures...)
+			continue
+		}
+
+		parent, _ := util.GetParent(a.Client, r.meta)
+		if parent == "" && r.scope != nil && r.scope.Kind != "" {
+			parent = r.scope.Kind + "/" + r.scope.Name
+		}
+		byName[name] = &common.Result{
+			Kind:         kind,
+			Name:         name,
+			Error:        failures,
+			ParentObject: parent,
 		}
 	}
 
-	for key, value := range preAnalysis {
-		var currentAnalysis = common.Result{
-			Kind:  "ClusterPolicyReport",
-			Name:  key,
-			Error: value.FailureDetails,
-		}
-
-		parent, _ := util.GetParent(a.Client, value.KyvernoClusterPolicyReport.ObjectMeta)
-		currentAnalysis.ParentObject = parent
-		a.Results = append(a.Results, currentAnalysis)
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
 	}
+	sort.Strings(names)
 
-	return a.Results, nil
+	results := make([]common.Result, 0, len(a.Results)+len(names))
+	results = append(results, a.Results...)
+	for _, name := range names {
+		results = append(results, *byName[name])
+	}
+	return results
+}
+
+// reportFailures turns fail and error results into failures. An error result
+// means the policy could not be evaluated, so the resource was never checked.
+// warn, skip and pass results are not reported.
+func reportFailures(results []v1alpha2.PolicyReportResult) []common.Failure {
+	var failures []common.Failure
+	for _, res := range results {
+		switch res.Result {
+		case v1alpha2.StatusFail:
+			failures = append(failures, common.Failure{
+				Text:      fmt.Sprintf("policy failure: %s (message: %s)", res.Policy, res.Message),
+				Sensitive: []common.Sensitive{},
+			})
+		case v1alpha2.StatusError:
+			policy := res.Policy
+			if res.Rule != "" {
+				policy += "/" + res.Rule
+			}
+			failures = append(failures, common.Failure{
+				Text:      fmt.Sprintf("policy error: %s (message: %s)", policy, res.Message),
+				Sensitive: []common.Sensitive{},
+			})
+		}
+	}
+	return failures
+}
+
+// reportName names the resource a report is about. Kyverno names reports by
+// the resource's UID and records the resource itself in scope.
+func reportName(r report) string {
+	namespace, name := r.meta.Namespace, r.meta.Name
+	if r.scope != nil && r.scope.Name != "" {
+		namespace, name = r.scope.Namespace, r.scope.Name
+	}
+	if namespace == "" {
+		return name
+	}
+	return namespace + "/" + name
 }
 
 func (t KyvernoAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
-
 	if t.policyReportAnalysis {
-		common := make([]common.Result, 0)
-		vresult, err := t.analyzePolicyReports(a)
-		if err != nil {
-			return nil, err
-		}
-		common = append(common, vresult...)
-		return common, nil
+		return t.analyzePolicyReports(a)
 	}
 	if t.clusterReportAnalysis {
-		common := make([]common.Result, 0)
-		cresult, err := t.analyzeClusterPolicyReports(a)
-		if err != nil {
-			return nil, err
-		}
-		common = append(common, cresult...)
-		return common, nil
+		return t.analyzeClusterPolicyReports(a)
 	}
 	return make([]common.Result, 0), nil
 }

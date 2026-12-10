@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -163,4 +164,133 @@ func TestAnalyzerAllNamespace(t *testing.T) {
 	// Verify results
 	assert.Equal(t, len(results), 2)
 
+}
+
+func analyzeReports(t *testing.T, analyzer KyvernoAnalyzer, namespace string, objects ...client.Object) []common.Result {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			CtrlClient: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(),
+		},
+		Context:   context.Background(),
+		Namespace: namespace,
+	}
+	results, err := analyzer.Analyze(config)
+	require.NoError(t, err)
+	return results
+}
+
+func TestAnalyzerReportsErrorResults(t *testing.T) {
+	results := analyzeReports(t, KyvernoAnalyzer{policyReportAnalysis: true}, "kyv-test",
+		&v1alpha2.PolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "b9aa6858-9132-49ec-82b4-9ee5fa4e428b", Namespace: "kyv-test"},
+			Results: []v1alpha2.PolicyReportResult{
+				{Policy: "require-team-label", Rule: "validation", Result: v1alpha2.StatusFail, Message: "Pods must have a team label."},
+				{Policy: "team-is-platform", Rule: "validation", Result: v1alpha2.StatusError, Message: "error: no such key: team"},
+				{Policy: "unscored", Rule: "check", Result: v1alpha2.StatusWarn, Message: "warn only"},
+				{Policy: "excepted", Rule: "check", Result: v1alpha2.StatusSkip, Message: "skipped"},
+				{Policy: "ok", Rule: "check", Result: v1alpha2.StatusPass, Message: "success"},
+			},
+		},
+	)
+
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Error, 2)
+	assert.Equal(t, "policy failure: require-team-label (message: Pods must have a team label.)", results[0].Error[0].Text)
+	assert.Equal(t, "policy error: team-is-platform/validation (message: error: no such key: team)", results[0].Error[1].Text)
+}
+
+func TestAnalyzerErrorResultWithoutRule(t *testing.T) {
+	results := analyzeReports(t, KyvernoAnalyzer{clusterReportAnalysis: true}, "",
+		&v1alpha2.ClusterPolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "cpol-check"},
+			Results: []v1alpha2.PolicyReportResult{
+				{Policy: "check", Result: v1alpha2.StatusError, Message: "failed to load context"},
+			},
+		},
+	)
+
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Error, 1)
+	assert.Equal(t, "policy error: check (message: failed to load context)", results[0].Error[0].Text)
+}
+
+func TestAnalyzerNamesResourceFromScope(t *testing.T) {
+	results := analyzeReports(t, KyvernoAnalyzer{policyReportAnalysis: true}, "kyv-test",
+		&v1alpha2.PolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "b9aa6858-9132-49ec-82b4-9ee5fa4e428b", Namespace: "kyv-test"},
+			Scope:      &corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: "kyv-test", Name: "no-label"},
+			Results: []v1alpha2.PolicyReportResult{
+				{Policy: "require-team-label", Result: v1alpha2.StatusFail, Message: "Pods must have a team label."},
+			},
+		},
+	)
+
+	require.Len(t, results, 1)
+	assert.Equal(t, "PolicyReport", results[0].Kind)
+	assert.Equal(t, "kyv-test/no-label", results[0].Name)
+	assert.Equal(t, "Pod/no-label", results[0].ParentObject)
+}
+
+func TestAnalyzerClusterReportNames(t *testing.T) {
+	results := analyzeReports(t, KyvernoAnalyzer{clusterReportAnalysis: true}, "",
+		&v1alpha2.ClusterPolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "2a533bd1-2281-410d-a059-ac9998cdbdae"},
+			Scope:      &corev1.ObjectReference{APIVersion: "v1", Kind: "Namespace", Name: "kyv-test"},
+			Results: []v1alpha2.PolicyReportResult{
+				{Policy: "require-team-label-ns", Result: v1alpha2.StatusFail, Message: "Namespaces must have a team label."},
+			},
+		},
+		&v1alpha2.ClusterPolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "cpol-require-labels"},
+			Results: []v1alpha2.PolicyReportResult{
+				{Policy: "require-labels", Result: v1alpha2.StatusFail, Message: "label 'team' is required."},
+			},
+		},
+	)
+
+	require.Len(t, results, 2)
+	// Sorted by name; no leading "/" for cluster-scoped reports.
+	assert.Equal(t, "cpol-require-labels", results[0].Name)
+	assert.Equal(t, "", results[0].ParentObject)
+	assert.Equal(t, "kyv-test", results[1].Name)
+	assert.Equal(t, "Namespace/kyv-test", results[1].ParentObject)
+}
+
+func TestAnalyzerMergesReportsForTheSameResource(t *testing.T) {
+	scope := &corev1.ObjectReference{Kind: "Pod", Namespace: "kyv-test", Name: "no-label"}
+	results := analyzeReports(t, KyvernoAnalyzer{policyReportAnalysis: true}, "kyv-test",
+		&v1alpha2.PolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "report-a", Namespace: "kyv-test"},
+			Scope:      scope,
+			Results:    []v1alpha2.PolicyReportResult{{Policy: "a", Result: v1alpha2.StatusFail, Message: "a failed"}},
+		},
+		&v1alpha2.PolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "report-b", Namespace: "kyv-test"},
+			Scope:      scope,
+			Results:    []v1alpha2.PolicyReportResult{{Policy: "b", Result: v1alpha2.StatusError, Message: "b errored"}},
+		},
+	)
+
+	require.Len(t, results, 1)
+	assert.Equal(t, "kyv-test/no-label", results[0].Name)
+	assert.Len(t, results[0].Error, 2)
+}
+
+func TestAnalyzerIgnoresReportsWithoutFailOrError(t *testing.T) {
+	results := analyzeReports(t, KyvernoAnalyzer{policyReportAnalysis: true}, "kyv-test",
+		&v1alpha2.PolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "with-label", Namespace: "kyv-test"},
+			Scope:      &corev1.ObjectReference{Kind: "Pod", Namespace: "kyv-test", Name: "with-label"},
+			Results: []v1alpha2.PolicyReportResult{
+				{Policy: "require-team-label", Result: v1alpha2.StatusPass},
+				{Policy: "unscored", Result: v1alpha2.StatusWarn},
+			},
+		},
+	)
+
+	assert.NotNil(t, results)
+	assert.Empty(t, results)
 }
