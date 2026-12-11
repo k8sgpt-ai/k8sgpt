@@ -294,3 +294,30 @@ func TestAnalyzerIgnoresReportsWithoutFailOrError(t *testing.T) {
 	assert.NotNil(t, results)
 	assert.Empty(t, results)
 }
+
+func TestAnalyzerKeepsResourcesOfDifferentKindsWithTheSameName(t *testing.T) {
+	results := analyzeReports(t, KyvernoAnalyzer{policyReportAnalysis: true}, "shop",
+		&v1alpha2.PolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "uid-deploy", Namespace: "shop"},
+			Scope:      &corev1.ObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "shop", Name: "web"},
+			Results:    []v1alpha2.PolicyReportResult{{Policy: "require-limits", Result: v1alpha2.StatusFail, Message: "limits are required"}},
+		},
+		&v1alpha2.PolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "uid-svc", Namespace: "shop"},
+			Scope:      &corev1.ObjectReference{APIVersion: "v1", Kind: "Service", Namespace: "shop", Name: "web"},
+			Results:    []v1alpha2.PolicyReportResult{{Policy: "no-nodeport", Result: v1alpha2.StatusFail, Message: "NodePort is not allowed"}},
+		},
+	)
+
+	require.Len(t, results, 2)
+	// Same name, sorted by kind.
+	assert.Equal(t, "shop/web", results[0].Name)
+	assert.Equal(t, "Deployment/web", results[0].ParentObject)
+	require.Len(t, results[0].Error, 1)
+	assert.Equal(t, "policy failure: require-limits (message: limits are required)", results[0].Error[0].Text)
+
+	assert.Equal(t, "shop/web", results[1].Name)
+	assert.Equal(t, "Service/web", results[1].ParentObject)
+	require.Len(t, results[1].Error, 1)
+	assert.Equal(t, "policy failure: no-nodeport (message: NodePort is not allowed)", results[1].Error[0].Text)
+}

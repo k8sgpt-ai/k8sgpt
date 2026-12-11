@@ -16,6 +16,7 @@ package kyverno
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -67,17 +68,25 @@ func (KyvernoAnalyzer) analyzeClusterPolicyReports(a common.Analyzer) ([]common.
 }
 
 // reportResults returns one result per resource with at least one fail or
-// error result, in a stable order.
+// error result, in a stable order. Reports are merged per resource, keyed on
+// the scope's API group and kind as well as its name, so a Deployment and a
+// Service with the same name keep separate findings.
 func reportResults(a common.Analyzer, kind string, reports []report) []common.Result {
-	byName := map[string]*common.Result{}
+	type resourceKey struct {
+		name, group, kind string
+	}
+	byResource := map[resourceKey]*common.Result{}
 	for _, r := range reports {
 		failures := reportFailures(r.results)
 		if len(failures) == 0 {
 			continue
 		}
 
-		name := reportName(r)
-		if existing, ok := byName[name]; ok {
+		key := resourceKey{name: reportName(r)}
+		if r.scope != nil {
+			key.group, key.kind = scopeGroup(r.scope.APIVersion), r.scope.Kind
+		}
+		if existing, ok := byResource[key]; ok {
 			existing.Error = append(existing.Error, failures...)
 			continue
 		}
@@ -86,26 +95,43 @@ func reportResults(a common.Analyzer, kind string, reports []report) []common.Re
 		if parent == "" && r.scope != nil && r.scope.Kind != "" {
 			parent = r.scope.Kind + "/" + r.scope.Name
 		}
-		byName[name] = &common.Result{
+		byResource[key] = &common.Result{
 			Kind:         kind,
-			Name:         name,
+			Name:         key.name,
 			Error:        failures,
 			ParentObject: parent,
 		}
 	}
 
-	names := make([]string, 0, len(byName))
-	for name := range byName {
-		names = append(names, name)
+	keys := make([]resourceKey, 0, len(byResource))
+	for key := range byResource {
+		keys = append(keys, key)
 	}
-	sort.Strings(names)
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].name != keys[j].name {
+			return keys[i].name < keys[j].name
+		}
+		if keys[i].kind != keys[j].kind {
+			return keys[i].kind < keys[j].kind
+		}
+		return keys[i].group < keys[j].group
+	})
 
-	results := make([]common.Result, 0, len(a.Results)+len(names))
+	results := make([]common.Result, 0, len(a.Results)+len(keys))
 	results = append(results, a.Results...)
-	for _, name := range names {
-		results = append(results, *byName[name])
+	for _, key := range keys {
+		results = append(results, *byResource[key])
 	}
 	return results
+}
+
+// scopeGroup returns the API group of a scope's apiVersion ("" for the core
+// group).
+func scopeGroup(apiVersion string) string {
+	if group, _, found := strings.Cut(apiVersion, "/"); found {
+		return group
+	}
+	return ""
 }
 
 // reportFailures turns fail and error results into failures. An error result
