@@ -26,7 +26,10 @@ import (
 
 // hpaConflictFailures reports HorizontalPodAutoscalers that KEDA does not own
 // but that scale the same workload as the ScaledObject. KEDA scales through an
-// HPA of its own, so the two keep overriding each other's replica count.
+// HPA of its own. When two HPAs select the same Pods, the Kubernetes HPA
+// controller disables both (ScalingActive=False, reason AmbiguousSelector), so
+// the workload stops autoscaling; older Kubernetes versions let the two
+// override each other's replica count instead.
 // KEDA's admission webhook rejects a ScaledObject whose target already has an
 // HPA, but it does not check HPAs created afterwards, and the webhook is
 // optional.
@@ -35,9 +38,15 @@ import (
 // or the name recorded in the ScaledObject's status) and when they carry
 // KEDA's validations.keda.sh/hpa-ownership: "false" annotation, which tells
 // KEDA the overlap is intended.
+//
+// A ScaledObject paused with autoscaling.keda.sh/paused or
+// autoscaling.keda.sh/paused-replicas is not checked: KEDA stops its scale
+// loop and deletes its own HPA, so nothing competes with the other HPA. The
+// one-way pauses (paused-scale-in, paused-scale-out) keep KEDA's HPA and are
+// still checked.
 func hpaConflictFailures(so kedaSchema.ScaledObject, hpas []autoscalingv2.HorizontalPodAutoscaler) []common.Failure {
 	target := so.Spec.ScaleTargetRef
-	if target == nil || target.Name == "" {
+	if target == nil || target.Name == "" || so.NeedToBePausedByAnnotation() {
 		return nil
 	}
 	targetKind := target.Kind
@@ -60,10 +69,11 @@ func hpaConflictFailures(so kedaSchema.ScaledObject, hpas []autoscalingv2.Horizo
 		}
 
 		failures = append(failures, common.Failure{
-			Text: fmt.Sprintf("ScaledObject %s/%s and HorizontalPodAutoscaler %s/%s both scale %s %s, so they keep overriding each other's replica count. "+
-				"Delete the HorizontalPodAutoscaler, or let KEDA take it over with the %s annotation.",
+			Text: fmt.Sprintf("ScaledObject %s/%s and HorizontalPodAutoscaler %s/%s both scale %s %s. Kubernetes stops two HPAs on the same Pods from scaling (AmbiguousSelector), so the workload is not autoscaled. "+
+				"Delete the HorizontalPodAutoscaler, or let KEDA take it over: set spec.advanced.horizontalPodAutoscalerConfig.name to %s "+
+				"and add the annotation %s: \"true\" to the ScaledObject.",
 				so.Namespace, so.Name, hpa.Namespace, hpa.Name, targetKind, target.Name,
-				kedaSchema.ScaledObjectTransferHpaOwnershipAnnotation),
+				hpa.Name, kedaSchema.ScaledObjectTransferHpaOwnershipAnnotation),
 			Sensitive: []common.Sensitive{
 				{Unmasked: so.Name, Masked: util.MaskString(so.Name)},
 				{Unmasked: hpa.Name, Masked: util.MaskString(hpa.Name)},

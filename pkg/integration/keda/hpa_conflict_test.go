@@ -34,6 +34,11 @@ func hpaFor(name, namespace, kind, apiVersion, target string) autoscalingv2.Hori
 	}
 }
 
+func withAnnotations(so kedaSchema.ScaledObject, annotations map[string]string) kedaSchema.ScaledObject {
+	so.Annotations = annotations
+	return so
+}
+
 func kedaOwnedHPA(soName, target string) autoscalingv2.HorizontalPodAutoscaler {
 	hpa := hpaFor("keda-hpa-"+soName, "default", "Deployment", "apps/v1", target)
 	hpa.OwnerReferences = []metav1.OwnerReference{{APIVersion: "keda.sh/v1alpha1", Kind: "ScaledObject", Name: soName}}
@@ -98,6 +103,16 @@ func TestHPAConflictFailures(t *testing.T) {
 			}(),
 			[]autoscalingv2.HorizontalPodAutoscaler{hpaFor("orders-rc", "default", "ReplicationController", "v1", "orders")},
 			[]string{"orders-rc"}},
+		{"paused ScaledObject", withAnnotations(so, map[string]string{kedaSchema.PausedAnnotation: "true"}),
+			[]autoscalingv2.HorizontalPodAutoscaler{hpaFor("orders-cpu", "default", "Deployment", "apps/v1", "orders")}, nil},
+		{"ScaledObject paused at a replica count", withAnnotations(so, map[string]string{kedaSchema.PausedReplicasAnnotation: "2"}),
+			[]autoscalingv2.HorizontalPodAutoscaler{hpaFor("orders-cpu", "default", "Deployment", "apps/v1", "orders")}, nil},
+		{"pause annotation set to false", withAnnotations(so, map[string]string{kedaSchema.PausedAnnotation: "false"}),
+			[]autoscalingv2.HorizontalPodAutoscaler{hpaFor("orders-cpu", "default", "Deployment", "apps/v1", "orders")},
+			[]string{"orders-cpu"}},
+		{"only scale-in paused: KEDA keeps its HPA", withAnnotations(so, map[string]string{kedaSchema.PausedScaleInAnnotation: "true"}),
+			[]autoscalingv2.HorizontalPodAutoscaler{hpaFor("orders-cpu", "default", "Deployment", "apps/v1", "orders")},
+			[]string{"orders-cpu"}},
 		{"different namespace", so,
 			[]autoscalingv2.HorizontalPodAutoscaler{hpaFor("orders-cpu", "other", "Deployment", "apps/v1", "orders")}, nil},
 	}
@@ -118,9 +133,11 @@ func TestHPAConflictFailureTextAndMasking(t *testing.T) {
 	failures := hpaConflictFailures(so, []autoscalingv2.HorizontalPodAutoscaler{hpaFor("orders-cpu", "default", "Deployment", "apps/v1", "orders")})
 
 	require.Len(t, failures, 1)
-	assert.Equal(t, "ScaledObject default/orders and HorizontalPodAutoscaler default/orders-cpu both scale Deployment orders, "+
-		"so they keep overriding each other's replica count. Delete the HorizontalPodAutoscaler, or let KEDA take it over with the "+
-		"scaledobject.keda.sh/transfer-hpa-ownership annotation.", failures[0].Text)
+	assert.Equal(t, "ScaledObject default/orders and HorizontalPodAutoscaler default/orders-cpu both scale Deployment orders. "+
+		"Kubernetes stops two HPAs on the same Pods from scaling (AmbiguousSelector), so the workload is not autoscaled. "+
+		"Delete the HorizontalPodAutoscaler, or let KEDA take it over: "+
+		"set spec.advanced.horizontalPodAutoscalerConfig.name to orders-cpu and add the annotation "+
+		"scaledobject.keda.sh/transfer-hpa-ownership: \"true\" to the ScaledObject.", failures[0].Text)
 
 	var masked []string
 	for _, s := range failures[0].Sensitive {
