@@ -10,6 +10,7 @@ import (
 	kedaSchema "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/kedacore/keda/v2/pkg/generated/clientset/versioned/typed/keda/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -29,6 +30,13 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 	list, err := kClient.ScaledObjects(a.Namespace).List(a.Context, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
+	}
+
+	// HPAs are listed once for the conflict check. If they cannot be listed
+	// (for example, no RBAC permission), the check is skipped.
+	var hpas []autoscalingv2.HorizontalPodAutoscaler
+	if hpaList, err := a.Client.GetClient().AutoscalingV2().HorizontalPodAutoscalers(a.Namespace).List(a.Context, metav1.ListOptions{}); err == nil {
+		hpas = hpaList.Items
 	}
 
 	var preAnalysis = map[string]common.PreAnalysis{}
@@ -138,6 +146,9 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 		}
 
 		failures = append(failures, scaledObjectStatusFailures(so, podInfo != nil, apiDoc)...)
+		if podInfo != nil {
+			failures = append(failures, hpaConflictFailures(so, hpas)...)
+		}
 		failures = append(failures, triggerAuthFailures(a.Context, kClient, a.Client.GetClient(),
 			triggerAuthOwner{Kind: kind, Namespace: so.Namespace, Name: so.Name}, so.Spec.Triggers)...)
 
