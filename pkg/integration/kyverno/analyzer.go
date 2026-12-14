@@ -19,13 +19,26 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
 
 	"github.com/kyverno/policy-reporter-kyverno-plugin/pkg/crd/api/policyreport/v1alpha2"
+)
+
+// OpenReports (openreports.io/v1alpha1) is the report API Kyverno 1.15+ writes
+// instead of wgpolicyk8s.io when the reports controller runs with
+// --openreportsEnabled. Its Report and ClusterReport carry the same scope and
+// results fields as PolicyReport and ClusterPolicyReport. They are read as
+// unstructured objects, so no extra Go module is needed.
+var (
+	openReportsListGVK        = schema.GroupVersionKind{Group: "openreports.io", Version: "v1alpha1", Kind: "ReportList"}
+	openClusterReportsListGVK = schema.GroupVersionKind{Group: "openreports.io", Version: "v1alpha1", Kind: "ClusterReportList"}
 )
 
 type KyvernoAnalyzer struct {
@@ -51,6 +64,11 @@ func (KyvernoAnalyzer) analyzePolicyReports(a common.Analyzer) ([]common.Result,
 	for _, r := range list.Items {
 		reports = append(reports, report{meta: r.ObjectMeta, scope: r.Scope, results: r.Results})
 	}
+	openReports, err := listOpenReports(a, openReportsListGVK, a.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	reports = append(reports, openReports...)
 	return reportResults(a, "PolicyReport", reports), nil
 }
 
@@ -64,7 +82,72 @@ func (KyvernoAnalyzer) analyzeClusterPolicyReports(a common.Analyzer) ([]common.
 	for _, r := range list.Items {
 		reports = append(reports, report{meta: r.ObjectMeta, scope: r.Scope, results: r.Results})
 	}
+	openReports, err := listOpenReports(a, openClusterReportsListGVK, "")
+	if err != nil {
+		return nil, err
+	}
+	reports = append(reports, openReports...)
 	return reportResults(a, "ClusterPolicyReport", reports), nil
+}
+
+// listOpenReports lists OpenReports of the given list kind. When the
+// openreports.io API group is not served (OpenReports not installed), it
+// returns no reports and no error.
+func listOpenReports(a common.Analyzer, listGVK schema.GroupVersionKind, namespace string) ([]report, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(listGVK)
+	if err := a.Client.CtrlClient.List(a.Context, list, &ctrl.ListOptions{Namespace: namespace}); err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	reports := make([]report, 0, len(list.Items))
+	for _, item := range list.Items {
+		reports = append(reports, openReport(item))
+	}
+	return reports, nil
+}
+
+// openReport reads the fields the analyzer uses from an OpenReports Report or
+// ClusterReport.
+func openReport(item unstructured.Unstructured) report {
+	r := report{
+		meta: metav1.ObjectMeta{
+			Name:            item.GetName(),
+			Namespace:       item.GetNamespace(),
+			OwnerReferences: item.GetOwnerReferences(),
+		},
+	}
+
+	if scope, found, _ := unstructured.NestedStringMap(item.Object, "scope"); found {
+		r.scope = &corev1.ObjectReference{
+			APIVersion: scope["apiVersion"],
+			Kind:       scope["kind"],
+			Namespace:  scope["namespace"],
+			Name:       scope["name"],
+		}
+	}
+
+	results, _, _ := unstructured.NestedSlice(item.Object, "results")
+	for _, raw := range results {
+		res, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		field := func(key string) string {
+			v, _ := res[key].(string)
+			return v
+		}
+		r.results = append(r.results, v1alpha2.PolicyReportResult{
+			Policy:  field("policy"),
+			Rule:    field("rule"),
+			Result:  v1alpha2.PolicyResult(field("result")),
+			Message: field("message"),
+		})
+	}
+	return r
 }
 
 // reportResults returns one result per resource with at least one fail or
@@ -87,7 +170,7 @@ func reportResults(a common.Analyzer, kind string, reports []report) []common.Re
 			key.group, key.kind = scopeGroup(r.scope.APIVersion), r.scope.Kind
 		}
 		if existing, ok := byResource[key]; ok {
-			existing.Error = append(existing.Error, failures...)
+			existing.Error = appendNewFailures(existing.Error, failures)
 			continue
 		}
 
@@ -132,6 +215,23 @@ func scopeGroup(apiVersion string) string {
 		return group
 	}
 	return ""
+}
+
+// appendNewFailures adds the failures whose text is not already present, so a
+// resource with both a PolicyReport and an OpenReports Report (while a cluster
+// switches report APIs) is not reported twice.
+func appendNewFailures(existing, failures []common.Failure) []common.Failure {
+	seen := make(map[string]bool, len(existing))
+	for _, f := range existing {
+		seen[f.Text] = true
+	}
+	for _, f := range failures {
+		if !seen[f.Text] {
+			seen[f.Text] = true
+			existing = append(existing, f)
+		}
+	}
+	return existing
 }
 
 // reportFailures turns fail and error results into failures. An error result
