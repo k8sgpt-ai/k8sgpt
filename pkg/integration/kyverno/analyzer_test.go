@@ -24,8 +24,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -320,4 +323,129 @@ func TestAnalyzerKeepsResourcesOfDifferentKindsWithTheSameName(t *testing.T) {
 	assert.Equal(t, "Service/web", results[1].ParentObject)
 	require.Len(t, results[1].Error, 1)
 	assert.Equal(t, "policy failure: no-nodeport (message: NodePort is not allowed)", results[1].Error[0].Text)
+}
+
+// openReportsClient returns a fake client whose REST mapper serves both
+// wgpolicyk8s.io and openreports.io, as on a cluster with OpenReports enabled.
+func openReportsClient(t *testing.T, objects ...client.Object) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(v1alpha2.SchemeGroupVersion.WithKind("PolicyReport"), meta.RESTScopeNamespace)
+	mapper.Add(v1alpha2.SchemeGroupVersion.WithKind("ClusterPolicyReport"), meta.RESTScopeRoot)
+	mapper.Add(schema.GroupVersionKind{Group: "openreports.io", Version: "v1alpha1", Kind: "Report"}, meta.RESTScopeNamespace)
+	mapper.Add(schema.GroupVersionKind{Group: "openreports.io", Version: "v1alpha1", Kind: "ClusterReport"}, meta.RESTScopeRoot)
+
+	return fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).WithObjects(objects...).Build()
+}
+
+func newOpenReport(kind, namespace, name string, scope map[string]interface{}, results ...map[string]interface{}) *unstructured.Unstructured {
+	items := make([]interface{}, 0, len(results))
+	for _, r := range results {
+		items = append(items, r)
+	}
+	u := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "openreports.io/v1alpha1",
+		"kind":       kind,
+		"metadata":   map[string]interface{}{"name": name},
+		"scope":      scope,
+		"results":    items,
+	}}
+	if namespace != "" {
+		u.SetNamespace(namespace)
+	}
+	return u
+}
+
+func runAnalyzer(t *testing.T, analyzer KyvernoAnalyzer, c client.Client, namespace string) []common.Result {
+	t.Helper()
+	results, err := analyzer.Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{CtrlClient: c},
+		Context:   context.Background(),
+		Namespace: namespace,
+	})
+	require.NoError(t, err)
+	return results
+}
+
+func TestAnalyzerReadsOpenReports(t *testing.T) {
+	c := openReportsClient(t,
+		newOpenReport("Report", "kyv-test", "767e9251-9794-4b3e-ae70-7e6d2fbce258",
+			map[string]interface{}{"apiVersion": "v1", "kind": "Pod", "namespace": "kyv-test", "name": "no-label"},
+			map[string]interface{}{"policy": "kyv-require-team-label", "rule": "validation", "result": "fail", "message": "Pods must have a team label."},
+			map[string]interface{}{"policy": "kyv-team-is-platform", "rule": "validation", "result": "error", "message": "error: no such key: team"},
+		),
+		newOpenReport("Report", "kyv-test", "11bb678b-73be-4b24-bef0-85bf9e995650",
+			map[string]interface{}{"apiVersion": "v1", "kind": "Pod", "namespace": "kyv-test", "name": "with-label"},
+			map[string]interface{}{"policy": "kyv-require-team-label", "rule": "validation", "result": "pass", "message": "success"},
+		),
+		newOpenReport("ClusterReport", "", "2a533bd1-2281-410d-a059-ac9998cdbdae",
+			map[string]interface{}{"apiVersion": "v1", "kind": "Namespace", "name": "kyv-test"},
+			map[string]interface{}{"policy": "kyv-require-team-label-ns", "rule": "validation", "result": "fail", "message": "Namespaces must have a team label."},
+		),
+	)
+
+	results := runAnalyzer(t, KyvernoAnalyzer{policyReportAnalysis: true}, c, "kyv-test")
+	require.Len(t, results, 1)
+	assert.Equal(t, "PolicyReport", results[0].Kind)
+	assert.Equal(t, "kyv-test/no-label", results[0].Name)
+	assert.Equal(t, "Pod/no-label", results[0].ParentObject)
+	require.Len(t, results[0].Error, 2)
+	assert.Equal(t, "policy failure: kyv-require-team-label (message: Pods must have a team label.)", results[0].Error[0].Text)
+	assert.Equal(t, "policy error: kyv-team-is-platform/validation (message: error: no such key: team)", results[0].Error[1].Text)
+
+	results = runAnalyzer(t, KyvernoAnalyzer{clusterReportAnalysis: true}, c, "")
+	require.Len(t, results, 1)
+	assert.Equal(t, "ClusterPolicyReport", results[0].Kind)
+	assert.Equal(t, "kyv-test", results[0].Name)
+	assert.Equal(t, "Namespace/kyv-test", results[0].ParentObject)
+}
+
+func TestAnalyzerOpenReportsRespectNamespace(t *testing.T) {
+	c := openReportsClient(t,
+		newOpenReport("Report", "other-ns", "r1",
+			map[string]interface{}{"kind": "Pod", "namespace": "other-ns", "name": "p"},
+			map[string]interface{}{"policy": "p", "result": "fail", "message": "m"},
+		),
+	)
+
+	assert.Empty(t, runAnalyzer(t, KyvernoAnalyzer{policyReportAnalysis: true}, c, "kyv-test"))
+	assert.Len(t, runAnalyzer(t, KyvernoAnalyzer{policyReportAnalysis: true}, c, ""), 1)
+}
+
+func TestAnalyzerDoesNotRepeatFailuresFoundInBothReportAPIs(t *testing.T) {
+	// While a cluster switches to OpenReports, the same resource can have a
+	// PolicyReport and a Report with the same results.
+	c := openReportsClient(t,
+		&v1alpha2.PolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "843159c9", Namespace: "kyv-test"},
+			Scope:      &corev1.ObjectReference{Kind: "Pod", Namespace: "kyv-test", Name: "no-label"},
+			Results: []v1alpha2.PolicyReportResult{
+				{Policy: "kyv-require-team-label", Rule: "validation", Result: v1alpha2.StatusFail, Message: "Pods must have a team label."},
+			},
+		},
+		newOpenReport("Report", "kyv-test", "767e9251",
+			map[string]interface{}{"kind": "Pod", "namespace": "kyv-test", "name": "no-label"},
+			map[string]interface{}{"policy": "kyv-require-team-label", "rule": "validation", "result": "fail", "message": "Pods must have a team label."},
+			map[string]interface{}{"policy": "kyv-team-is-platform", "rule": "validation", "result": "error", "message": "error: no such key: team"},
+		),
+	)
+
+	results := runAnalyzer(t, KyvernoAnalyzer{policyReportAnalysis: true}, c, "kyv-test")
+	require.Len(t, results, 1)
+	assert.Len(t, results[0].Error, 2)
+}
+
+func TestAnalyzerWithoutOpenReportsAPI(t *testing.T) {
+	// The default fake REST mapper only knows wgpolicyk8s.io, like a cluster
+	// without the OpenReports CRDs: listing them must not fail the analyzer.
+	results := analyzeReports(t, KyvernoAnalyzer{clusterReportAnalysis: true}, "",
+		&v1alpha2.ClusterPolicyReport{
+			ObjectMeta: metav1.ObjectMeta{Name: "cpol-require-labels"},
+			Results:    []v1alpha2.PolicyReportResult{{Policy: "require-labels", Result: v1alpha2.StatusFail, Message: "m"}},
+		},
+	)
+	assert.Len(t, results, 1)
 }
