@@ -959,3 +959,130 @@ func TestHTTPRouteGatewayGetErrorIsNotCheckedAgainstPreviousGateway(t *testing.T
 		t.Fatalf("failures = %q, want %q", got, want)
 	}
 }
+
+func TestHTTPRouteParentRefListenerSelection(t *testing.T) {
+	sectionName := func(s string) *gtwapi.SectionName {
+		n := gtwapi.SectionName(s)
+		return &n
+	}
+	portNumber := func(p int32) *gtwapi.PortNumber {
+		n := gtwapi.PortNumber(p)
+		return &n
+	}
+	fromSame := gtwapi.NamespacesFromSame
+	fromAll := gtwapi.NamespacesFromAll
+	fromSelector := gtwapi.NamespacesFromSelector
+	sameListener := gtwapi.Listener{
+		Name:          "internal",
+		Port:          80,
+		Protocol:      gtwapi.HTTPProtocolType,
+		AllowedRoutes: &gtwapi.AllowedRoutes{Namespaces: &gtwapi.RouteNamespaces{From: &fromSame}},
+	}
+	allListener := gtwapi.Listener{
+		Name:          "public",
+		Port:          8080,
+		Protocol:      gtwapi.HTTPProtocolType,
+		AllowedRoutes: &gtwapi.AllowedRoutes{Namespaces: &gtwapi.RouteNamespaces{From: &fromAll}},
+	}
+	selectorListener := gtwapi.Listener{
+		Name:     "partners",
+		Port:     8443,
+		Protocol: gtwapi.HTTPProtocolType,
+		AllowedRoutes: &gtwapi.AllowedRoutes{Namespaces: &gtwapi.RouteNamespaces{
+			From:     &fromSelector,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"foo": "bar"}},
+		}},
+	}
+	sameFailure := "HTTPRoute 'default/foohttproute' is deployed in a different namespace from Gateway 'differentnamespace/gatewayname' which only allows HTTPRoutes from its namespace."
+	selectorFailure := "HTTPRoute 'default/foohttproute' can't be attached on Gateway 'differentnamespace/gatewayname', namespace default labels do not match the listener selector."
+
+	tests := []struct {
+		name        string
+		listeners   []gtwapi.Listener
+		sectionName *gtwapi.SectionName
+		port        *gtwapi.PortNumber
+		want        []string
+	}{
+		{
+			name:      "whole Gateway is attached when one listener accepts the route",
+			listeners: []gtwapi.Listener{sameListener, allListener},
+		},
+		{
+			name:      "whole Gateway is reported when no listener accepts the route",
+			listeners: []gtwapi.Listener{sameListener, selectorListener},
+			want:      []string{sameFailure, selectorFailure},
+		},
+		{
+			name:        "sectionName selects the accepting listener",
+			listeners:   []gtwapi.Listener{sameListener, allListener},
+			sectionName: sectionName("public"),
+		},
+		{
+			name:        "sectionName selects the rejecting listener",
+			listeners:   []gtwapi.Listener{sameListener, allListener},
+			sectionName: sectionName("internal"),
+			want:        []string{sameFailure},
+		},
+		{
+			name:        "sectionName leaves out the other rejecting listener",
+			listeners:   []gtwapi.Listener{sameListener, selectorListener},
+			sectionName: sectionName("partners"),
+			want:        []string{selectorFailure},
+		},
+		{
+			name:      "port selects the accepting listener",
+			listeners: []gtwapi.Listener{sameListener, allListener},
+			port:      portNumber(8080),
+		},
+		{
+			name:      "port selects the rejecting listener",
+			listeners: []gtwapi.Listener{sameListener, allListener},
+			port:      portNumber(80),
+			want:      []string{sameFailure},
+		},
+	}
+
+	s := scheme.Scheme
+	if err := gtwapi.Install(s); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := gtwapi.PortNumber(80)
+			route := BuildHTTPRoute("foobackend", "gatewayname", "differentnamespace", &port, "default")
+			route.Spec.ParentRefs[0].SectionName = tt.sectionName
+			route.Spec.ParentRefs[0].Port = tt.port
+			gateway := BuildRouteGateway("differentnamespace", "gatewayname", "Same")
+			gateway.Spec.Listeners = tt.listeners
+			objects := []runtime.Object{
+				&route,
+				&gateway,
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+				&corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: "foobackend", Namespace: "default"},
+					Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
+				},
+			}
+			fakeClient := fakeclient.NewClientBuilder().WithScheme(s).WithRuntimeObjects(objects...).Build()
+
+			results, err := HTTPRouteAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{CtrlClient: fakeClient},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("failures = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
