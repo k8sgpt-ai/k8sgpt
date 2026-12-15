@@ -69,6 +69,12 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// TODO: when meshes and ClusterIp options are adopted we can add more checks
 		// e.g Service Port matching
 		for _, gtwref := range route.Spec.ParentRefs {
+			// Only Gateway parents are checked here. A parentRef can also
+			// point to a Service (GAMMA, service mesh routing), which must
+			// not be looked up as a Gateway.
+			if !isGatewayParentRef(gtwref) {
+				continue
+			}
 			namespace := route.Namespace
 			if gtwref.Namespace != nil {
 				namespace = string(*gtwref.Namespace)
@@ -92,6 +98,11 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 						},
 					},
 				})
+			} else if err != nil {
+				// Any other error (e.g. Forbidden when RBAC doesn't cover the
+				// Gateway's namespace) leaves `gtw` holding the previously read
+				// Gateway, so there are no listeners to check the route against.
+				continue
 			} else {
 				// Check if the aforementioned Gateway allows the HTTPRoutes from the route's namespace
 				for _, listener := range gtw.Spec.Listeners {
@@ -176,18 +187,24 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// Check if the Backends are valid services and ports are matching with services Ports
 		for _, rule := range route.Spec.Rules {
 			for _, backend := range rule.BackendRefs {
-				err := client.Get(a.Context, ctrl.ObjectKey{Namespace: route.Namespace, Name: string(backend.Name)}, service, &ctrl.GetOptions{})
+				// A backendRef may name a Service in another namespace (allowed by a
+				// ReferenceGrant there); only an unset namespace means the route's own.
+				backendNamespace := route.Namespace
+				if backend.Namespace != nil && *backend.Namespace != "" {
+					backendNamespace = string(*backend.Namespace)
+				}
+				err := client.Get(a.Context, ctrl.ObjectKey{Namespace: backendNamespace, Name: string(backend.Name)}, service, &ctrl.GetOptions{})
 				if errors.IsNotFound(err) {
 					failures = append(failures, common.Failure{
 						Text: fmt.Sprintf(
 							"HTTPRoute uses the Service '%s/%s' which does not exist.",
-							route.Namespace,
+							backendNamespace,
 							backend.Name,
 						),
 						Sensitive: []common.Sensitive{
 							{
-								Unmasked: route.Namespace,
-								Masked:   util.MaskString(route.Namespace),
+								Unmasked: backendNamespace,
+								Masked:   util.MaskString(backendNamespace),
 							},
 							{
 								Unmasked: string(backend.Name),
@@ -195,6 +212,11 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 							},
 						},
 					})
+				} else if err != nil {
+					// Any other error (e.g. Forbidden when RBAC doesn't cover the
+					// backend's namespace) leaves `service` holding the previous
+					// backend's Service, so there is nothing to check the port against.
+					continue
 				} else {
 					// Port is optional on a backendRef; skip the port check when
 					// it is unset rather than dereferencing a nil pointer.
@@ -253,6 +275,18 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 	}
 	return a.Results, nil
 
+}
+
+// isGatewayParentRef reports whether ref points to a Gateway. Group and Kind
+// default to gateway.networking.k8s.io and Gateway when unset.
+func isGatewayParentRef(ref gtwapi.ParentReference) bool {
+	if ref.Group != nil && string(*ref.Group) != gtwapi.GroupName {
+		return false
+	}
+	if ref.Kind != nil && string(*ref.Kind) != "Gateway" {
+		return false
+	}
+	return true
 }
 
 // httpRouteNamespaceMatchesSelector reports whether namespaceName's labels

@@ -384,3 +384,110 @@ func TestMutatingWebhookAnalyzerServiceGetErrorNotReportedAsMissing(t *testing.T
 	require.NoError(t, err)
 	require.Empty(t, results)
 }
+
+// webhookBackendPod returns a pod in the default namespace that matches the
+// app=webhook selector used by the pod phase tests.
+func webhookBackendPod(name string, phase v1.PodPhase) *v1.Pod {
+	return &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "default",
+			Labels:    map[string]string{"app": "webhook"},
+		},
+		Status: v1.PodStatus{Phase: phase},
+	}
+}
+
+// A pod that has run to completion, such as a finished Job pod that shares
+// the Service selector, is never a Service endpoint, so it must not be
+// reported as an inactive webhook receiver.
+func TestMutatingWebhookAnalyzerPodPhases(t *testing.T) {
+	tests := []struct {
+		name         string
+		pods         []*v1.Pod
+		wantFailures []string
+	}{
+		{
+			name: "running pod",
+			pods: []*v1.Pod{webhookBackendPod("server", v1.PodRunning)},
+		},
+		{
+			name: "running pod alongside a succeeded pod",
+			pods: []*v1.Pod{
+				webhookBackendPod("server", v1.PodRunning),
+				webhookBackendPod("migration-job", v1.PodSucceeded),
+			},
+		},
+		{
+			name: "only a succeeded pod",
+			pods: []*v1.Pod{webhookBackendPod("migration-job", v1.PodSucceeded)},
+			wantFailures: []string{
+				"No active pods found within service webhook-svc as mapped to by Mutating Webhook hook",
+			},
+		},
+		{
+			name: "running pod alongside a failed pod",
+			pods: []*v1.Pod{
+				webhookBackendPod("server", v1.PodRunning),
+				webhookBackendPod("evicted", v1.PodFailed),
+			},
+			wantFailures: []string{
+				"Mutating Webhook (hook) is pointing to an inactive receiver pod (evicted)",
+			},
+		},
+		{
+			name: "pending pod",
+			pods: []*v1.Pod{webhookBackendPod("server", v1.PodPending)},
+			wantFailures: []string{
+				"Mutating Webhook (hook) is pointing to an inactive receiver pod (server)",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objects := []runtime.Object{
+				&v1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: "webhook-svc", Namespace: "default"},
+					Spec: v1.ServiceSpec{
+						Selector: map[string]string{"app": "webhook"},
+					},
+				},
+				&admissionregistrationv1.MutatingWebhookConfiguration{
+					ObjectMeta: metav1.ObjectMeta{Name: "config"},
+					Webhooks: []admissionregistrationv1.MutatingWebhook{{
+						Name: "hook",
+						ClientConfig: admissionregistrationv1.WebhookClientConfig{
+							Service: &admissionregistrationv1.ServiceReference{Name: "webhook-svc", Namespace: "default"},
+						},
+					}},
+				},
+			}
+			for _, pod := range tt.pods {
+				objects = append(objects, pod)
+			}
+
+			config := common.Analyzer{
+				Client: &kubernetes.Client{
+					Client: fake.NewSimpleClientset(objects...),
+				},
+				Context: context.Background(),
+			}
+
+			results, err := MutatingWebhookAnalyzer{}.Analyze(config)
+			require.NoError(t, err)
+
+			if len(tt.wantFailures) == 0 {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			require.Equal(t, "config/hook", results[0].Name)
+			var got []string
+			for _, failure := range results[0].Error {
+				got = append(got, failure.Text)
+			}
+			require.Equal(t, tt.wantFailures, got)
+		})
+	}
+}
