@@ -60,29 +60,27 @@ func (StorageAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 func analyzeStorageClasses(a common.Analyzer) ([]common.Result, error) {
 	var results []common.Result
 
-	scs, err := a.Client.GetClient().StorageV1().StorageClasses().List(a.Context, metav1.ListOptions{})
+	scs, err := a.Client.GetClient().StorageV1().StorageClasses().List(a.Context, a.ListOptions())
 	if err != nil {
 		return nil, err
+	}
+
+	defaultCount := 0
+	for _, sc := range scs.Items {
+		if isDefaultStorageClass(sc.ObjectMeta) {
+			defaultCount++
+		}
 	}
 
 	for _, sc := range scs.Items {
 		var failures []common.Failure
 
-		// Check for default storage class
-		if sc.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" {
-			// Check if there are multiple default storage classes
-			defaultCount := 0
-			for _, otherSc := range scs.Items {
-				if otherSc.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" {
-					defaultCount++
-				}
-			}
-			if defaultCount > 1 {
-				failures = append(failures, common.Failure{
-					Text:      fmt.Sprintf("Multiple default StorageClasses found (%d), which can cause confusion", defaultCount),
-					Sensitive: []common.Sensitive{},
-				})
-			}
+		// Check if there are multiple default storage classes
+		if defaultCount > 1 && isDefaultStorageClass(sc.ObjectMeta) {
+			failures = append(failures, common.Failure{
+				Text:      fmt.Sprintf("Multiple default StorageClasses found (%d), which can cause confusion", defaultCount),
+				Sensitive: []common.Sensitive{},
+			})
 		}
 
 		if len(failures) > 0 {
@@ -98,10 +96,18 @@ func analyzeStorageClasses(a common.Analyzer) ([]common.Result, error) {
 	return results, nil
 }
 
+// isDefaultStorageClass reports whether a StorageClass is marked as the
+// default, using either the GA annotation or the beta one, both of which the
+// API server still honors.
+func isDefaultStorageClass(meta metav1.ObjectMeta) bool {
+	return meta.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" ||
+		meta.Annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true"
+}
+
 func analyzePersistentVolumes(a common.Analyzer) ([]common.Result, error) {
 	var results []common.Result
 
-	pvs, err := a.Client.GetClient().CoreV1().PersistentVolumes().List(a.Context, metav1.ListOptions{})
+	pvs, err := a.Client.GetClient().CoreV1().PersistentVolumes().List(a.Context, a.ListOptions())
 	if err != nil {
 		return nil, err
 	}

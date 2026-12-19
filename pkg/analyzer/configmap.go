@@ -120,7 +120,7 @@ func (ConfigMapAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		}
 
 		// Check for unused ConfigMaps
-		if !usedConfigMaps[cmKey] {
+		if !usedConfigMaps[cmKey] && !isRootCAConfigMap(cm) {
 			failures = append(failures, common.Failure{
 				Text:      fmt.Sprintf("ConfigMap %s is not used by any pods in the namespace", cm.Name),
 				Sensitive: []common.Sensitive{},
@@ -186,6 +186,15 @@ func isKnownSidecarPattern(cm v1.ConfigMap) bool {
 	}
 
 	return false
+}
+
+// isRootCAConfigMap detects the kube-root-ca.crt ConfigMap that the
+// kube-controller-manager publishes into every namespace for the projected
+// service account volume. It exists even in namespaces without pods (such as
+// kube-public and kube-node-lease) and is recreated when deleted, so reporting
+// it as unused is never actionable.
+func isRootCAConfigMap(cm v1.ConfigMap) bool {
+	return cm.Name == "kube-root-ca.crt"
 }
 
 // shouldSkipUsageCheck allows users to opt-out of usage checking
