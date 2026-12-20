@@ -21,7 +21,7 @@ Active maintainers are Alex Jones (@AlexsJones), Anais Urlichs (@AnaisUrlichs) a
 |------|-------------|--------------------------|---------|
 | Alex Jones (@AlexsJones) | AWS | Project lead, core analyzers, architecture | @AlexsJones (GitHub), contact@k8sgpt.ai |
 | Anais Urlichs (@AnaisUrlichs) | Independent | Documentation, community | @AnaisUrlichs (GitHub) |
-| CJstate (@CJstate) | To be confirmed | Issue triage, PR review, bug fixes | @CJstate (GitHub) |
+| CJstate (@CJstate) | Independent | Issue triage, PR review, bug fixes | @CJstate (GitHub) |
 
 ## Emeritus Maintainers
 
