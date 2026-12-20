@@ -22,6 +22,7 @@ import (
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -299,6 +300,52 @@ func TestLogAnalyzer_Concurrent(t *testing.T) {
 	sort.Strings(expectedNames)
 	sort.Strings(actualNames)
 	require.Equal(t, expectedNames, actualNames)
+}
+
+func TestLogAnalyzerErrorMetricCountsAllContainersOfPod(t *testing.T) {
+	clientSet := fake.NewSimpleClientset(
+		&v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+			Spec: v1.PodSpec{
+				Containers: []v1.Container{{Name: "app"}, {Name: "sidecar"}},
+			},
+		},
+		&v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "busy", Namespace: "default"},
+			Spec: v1.PodSpec{
+				Containers: []v1.Container{{Name: "app"}, {Name: "worker"}},
+			},
+		},
+	)
+	logs := map[string]string{
+		"app":     "error: connection refused",
+		"worker":  "failed to read from the queue",
+		"sidecar": "ready",
+	}
+	clientSet.PrependReactor("get", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		logOptions := action.(clienttesting.GenericAction).GetValue().(*v1.PodLogOptions)
+		return true, &runtime.Unknown{Raw: []byte(logs[logOptions.Container])}, nil
+	})
+
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: clientSet,
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	results, err := LogAnalyzer{}.Analyze(config)
+	require.NoError(t, err)
+	require.Len(t, results, 3)
+
+	// The gauge has one series per pod, so it must count the failures of all
+	// its containers, and a clean container must not reset it.
+	require.Equal(t, 1.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Log", "web", "default")))
+	require.Equal(t, 2.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Log", "busy", "default")))
 }
 
 func BenchmarkLogAnalyzer(b *testing.B) {
