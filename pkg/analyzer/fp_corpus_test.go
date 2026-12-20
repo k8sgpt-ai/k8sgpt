@@ -26,6 +26,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/yaml"
@@ -56,8 +57,12 @@ func loadFPCase(t *testing.T, path string) (fpCase, []runtime.Object) {
 	var c fpCase
 	require.NoError(t, yaml.UnmarshalStrict([]byte(docs[0]), &c), "%s: invalid case header", path)
 	require.NotEmpty(t, c.Description, "%s: description is required", path)
+	// An omitted or null expectResults must not read as an intentional [].
+	require.NotNil(t, c.ExpectResults, "%s: expectResults is required (use [] for no results)", path)
 
-	decode := scheme.Codecs.UniversalDeserializer().Decode
+	// Strict decoding: a misspelled field (e.g. "stauts") fails instead of
+	// being dropped, which would leave the object without what it tests.
+	decode := serializer.NewCodecFactory(scheme.Scheme, serializer.EnableStrict).UniversalDeserializer().Decode
 	var objs []runtime.Object
 	for i, doc := range docs[1:] {
 		if strings.TrimSpace(doc) == "" {
@@ -67,6 +72,7 @@ func loadFPCase(t *testing.T, path string) (fpCase, []runtime.Object) {
 		require.NoError(t, err, "%s: object %d", path, i+1)
 		objs = append(objs, obj)
 	}
+	require.NotEmpty(t, objs, "%s: needs at least one decoded Kubernetes object", path)
 	return c, objs
 }
 
@@ -78,6 +84,11 @@ func TestFalsePositiveCorpus(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(fpCorpusDir, "*", "*.yaml"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files, "no corpus cases found")
+
+	// A case saved as .yml would never run, so fail instead of skipping it.
+	misnamed, err := filepath.Glob(filepath.Join(fpCorpusDir, "*", "*.yml"))
+	require.NoError(t, err)
+	require.Empty(t, misnamed, "corpus cases must use the .yaml extension")
 
 	for _, file := range files {
 		analyzerName := filepath.Base(filepath.Dir(file))
