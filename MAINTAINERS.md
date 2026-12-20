@@ -15,12 +15,13 @@ match it. Any PR that changes this file must also update those two files (see
 
 ## Current Maintainers
 
-Active maintainers are Alex Jones (@AlexsJones) and Anais Urlichs (@AnaisUrlichs). Affiliations below are the values already recorded in this file; each person still needs to confirm their own.
+Active maintainers are Alex Jones (@AlexsJones), Anais Urlichs (@AnaisUrlichs) and CJstate (@CJstate). Affiliations below are the values already recorded in this file; each person still needs to confirm their own.
 
 | Name | Affiliation | Domain of Responsibility | Contact |
 |------|-------------|--------------------------|---------|
 | Alex Jones (@AlexsJones) | AWS | Project lead, core analyzers, architecture | @AlexsJones (GitHub), contact@k8sgpt.ai |
 | Anais Urlichs (@AnaisUrlichs) | Independent | Documentation, community | @AnaisUrlichs (GitHub) |
+| CJstate (@CJstate) | To be confirmed | Issue triage, PR review, bug fixes | @CJstate (GitHub) |
 
 ## Emeritus Maintainers
 
