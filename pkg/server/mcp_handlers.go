@@ -162,6 +162,12 @@ var resourceRegistry = map[string]struct {
 	},
 }
 
+// clusterScopedResources lists the registry types that are not namespaced
+var clusterScopedResources = map[string]bool{
+	"node":             true,
+	"persistentvolume": true,
+}
+
 // Resource type aliases for convenience
 var resourceTypeAliases = map[string]string{
 	"pods":                      "pod",
@@ -295,6 +301,9 @@ func (s *K8sGptMCPServer) handleGetResource(ctx context.Context, request mcp.Cal
 	resourceType, err := normalizeResourceType(req.ResourceType)
 	if err != nil {
 		return mcp.NewToolResultErrorf("%v", err), nil
+	}
+	if req.Namespace == "" && !clusterScopedResources[resourceType] {
+		return mcp.NewToolResultErrorf("namespace is required for %s", resourceType), nil
 	}
 
 	client, err := kubernetes.NewClient("", "")
@@ -482,10 +491,30 @@ func (s *K8sGptMCPServer) handleAddFilters(ctx context.Context, request mcp.Call
 		return mcp.NewToolResultErrorf("filters array is required and cannot be empty"), nil
 	}
 
+	for _, filter := range req.Filters {
+		if filter == "" {
+			return mcp.NewToolResultErrorf("filter name cannot be empty"), nil
+		}
+	}
+
+	coreFilters, additionalFilters, integrationFilters := analyzer.ListFilters()
+	availableFilters := append(append(coreFilters, additionalFilters...), integrationFilters...)
+
+	var invalidFilters []string
+	for _, filter := range req.Filters {
+		if !contains(availableFilters, filter) && !contains(invalidFilters, filter) {
+			invalidFilters = append(invalidFilters, filter)
+		}
+	}
+
+	if len(invalidFilters) > 0 {
+		return mcp.NewToolResultErrorf("Filter %s does not exist. Please use list-filters to view available filters", strings.Join(invalidFilters, ", ")), nil
+	}
+
 	activeFilters := viper.GetStringSlice("active_filters")
 	// No active filters means the core analyzers run, so start from them.
 	if len(activeFilters) == 0 {
-		activeFilters, _, _ = analyzer.ListFilters()
+		activeFilters = coreFilters
 	}
 	addedFilters := []string{}
 	
@@ -519,6 +548,12 @@ func (s *K8sGptMCPServer) handleRemoveFilters(ctx context.Context, request mcp.C
 
 	if len(req.Filters) == 0 {
 		return mcp.NewToolResultErrorf("filters array is required and cannot be empty"), nil
+	}
+
+	for _, filter := range req.Filters {
+		if filter == "" {
+			return mcp.NewToolResultErrorf("filter name cannot be empty"), nil
+		}
 	}
 
 	activeFilters := viper.GetStringSlice("active_filters")

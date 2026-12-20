@@ -23,13 +23,20 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/ai"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/analysis"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/analyzer"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/version"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -153,6 +160,76 @@ func TestHandleListEventsAppliesInvolvedObjectFieldSelector(t *testing.T) {
 	}
 }
 
+func TestHandleGetResourceNamespace(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/version", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(&version.Info{GitVersion: "v1.32.0"})
+	})
+	mux.HandleFunc("/api/v1/nodes/worker", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}})
+	})
+	mux.HandleFunc("/api/v1/namespaces/default/pods/app", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default"}})
+	})
+	fixture := httptest.NewServer(mux)
+	t.Cleanup(fixture.Close)
+
+	kubeconfig := filepath.Join(t.TempDir(), "config")
+	require.NoError(t, clientcmd.WriteToFile(clientcmdapi.Config{
+		Clusters:       map[string]*clientcmdapi.Cluster{"test": {Server: fixture.URL}},
+		Contexts:       map[string]*clientcmdapi.Context{"test": {Cluster: "test"}},
+		CurrentContext: "test",
+	}, kubeconfig))
+	t.Setenv("KUBECONFIG", kubeconfig)
+
+	tests := []struct {
+		name     string
+		args     map[string]any
+		wantErr  string
+		wantName string
+	}{
+		{
+			name:    "namespaced resource without namespace",
+			args:    map[string]any{"resourceType": "pod", "name": "app"},
+			wantErr: "namespace is required for pod",
+		},
+		{
+			name:     "namespaced resource with namespace",
+			args:     map[string]any{"resourceType": "pods", "name": "app", "namespace": "default"},
+			wantName: "app",
+		},
+		{
+			name:     "cluster-scoped resource without namespace",
+			args:     map[string]any{"resourceType": "node", "name": "worker"},
+			wantName: "worker",
+		},
+	}
+
+	s := &K8sGptMCPServer{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := s.handleGetResource(context.Background(), mcp.CallToolRequest{
+				Params: mcp.CallToolParams{Arguments: tt.args},
+			})
+			require.NoError(t, err)
+			text, ok := mcp.AsTextContent(result.Content[0])
+			require.True(t, ok, "expected text content")
+
+			if tt.wantErr != "" {
+				require.True(t, result.IsError)
+				require.Equal(t, tt.wantErr, text.Text)
+				return
+			}
+			require.False(t, result.IsError, "unexpected tool error: %s", text.Text)
+			var got metav1.PartialObjectMetadata
+			require.NoError(t, json.Unmarshal([]byte(text.Text), &got))
+			require.Equal(t, tt.wantName, got.Name)
+		})
+	}
+}
+
 func TestFilterToolsStartFromCoreFilters(t *testing.T) {
 	coreFilters, _, _ := analyzer.ListFilters()
 	withoutPod := slices.DeleteFunc(slices.Clone(coreFilters), func(f string) bool { return f == "Pod" })
@@ -203,4 +280,270 @@ func TestFilterToolsStartFromCoreFilters(t *testing.T) {
 			require.ElementsMatch(t, tt.want, viper.GetStringSlice("active_filters"))
 		})
 	}
+}
+
+func TestHandleConfigCustomAnalyzersValidation(t *testing.T) {
+	s := &K8sGptMCPServer{}
+
+	t.Run("fails when custom analyzer name is empty", func(t *testing.T) {
+		result, err := s.handleConfig(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Arguments: map[string]any{
+					"customAnalyzers": []map[string]any{
+						{
+							"name": "",
+							"connection": map[string]any{
+								"url":  "http://localhost",
+								"port": 8080,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		text := result.Content[0].(mcp.TextContent).Text
+		require.Contains(t, text, "custom analyzer name is required")
+	})
+
+	t.Run("fails when custom analyzer connection url is empty", func(t *testing.T) {
+		result, err := s.handleConfig(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Arguments: map[string]any{
+					"customAnalyzers": []map[string]any{
+						{
+							"name": "test-analyzer",
+							"connection": map[string]any{
+								"url":  "",
+								"port": 8080,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		text := result.Content[0].(mcp.TextContent).Text
+		require.Contains(t, text, "custom analyzer connection url is required for test-analyzer")
+	})
+
+	t.Run("succeeds with valid custom analyzer", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		viper.SetConfigFile(filepath.Join(t.TempDir(), "config.yaml"))
+
+		result, err := s.handleConfig(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Arguments: map[string]any{
+					"customAnalyzers": []map[string]any{
+						{
+							"name": "test-analyzer",
+							"connection": map[string]any{
+								"url":  "http://localhost",
+								"port": 8080,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+		text := result.Content[0].(mcp.TextContent).Text
+		require.Contains(t, text, "Successfully added configuration")
+	})
+}
+
+func TestHandleAddFilters_Validation(t *testing.T) {
+	s := &K8sGptMCPServer{}
+
+	tests := []struct {
+		name        string
+		args        map[string]any
+		expectedErr string
+	}{
+		{
+			name:        "empty filters array",
+			args:        map[string]any{"filters": []string{}},
+			expectedErr: "filters array is required and cannot be empty",
+		},
+		{
+			name:        "empty filter name",
+			args:        map[string]any{"filters": []string{""}},
+			expectedErr: "filter name cannot be empty",
+		},
+		{
+			name:        "non-existent filter",
+			args:        map[string]any{"filters": []string{"NonExistentFilter"}},
+			expectedErr: "Filter NonExistentFilter does not exist. Please use list-filters to view available filters",
+		},
+		{
+			name:        "multiple non-existent filters",
+			args:        map[string]any{"filters": []string{"FakeFilter1", "FakeFilter2"}},
+			expectedErr: "Filter FakeFilter1, FakeFilter2 does not exist. Please use list-filters to view available filters",
+		},
+		{
+			name:        "mixture of valid and non-existent filters",
+			args:        map[string]any{"filters": []string{"Pod", "FakeFilter"}},
+			expectedErr: "Filter FakeFilter does not exist. Please use list-filters to view available filters",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			viper.SetConfigFile(configPath)
+			viper.Set("active_filters", []string{"Service"})
+
+			result, err := s.handleAddFilters(context.Background(), mcp.CallToolRequest{
+				Params: mcp.CallToolParams{Arguments: tt.args},
+			})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			text, ok := mcp.AsTextContent(result.Content[0])
+			require.True(t, ok)
+			require.Contains(t, text.Text, tt.expectedErr)
+			// Ensure active_filters was not modified on error
+			require.Equal(t, []string{"Service"}, viper.GetStringSlice("active_filters"))
+		})
+	}
+}
+
+func TestHandleAddFilters_AlreadyActive(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	viper.SetConfigFile(configPath)
+	viper.Set("active_filters", []string{"Pod", "Service"})
+
+	s := &K8sGptMCPServer{}
+	result, err := s.handleAddFilters(context.Background(), mcp.CallToolRequest{
+		Params: mcp.CallToolParams{Arguments: map[string]any{"filters": []string{"Pod"}}},
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	text, ok := mcp.AsTextContent(result.Content[0])
+	require.True(t, ok)
+	require.Contains(t, text.Text, "All specified filters were already active")
+}
+
+func TestHandleRemoveFilters_Validation(t *testing.T) {
+	s := &K8sGptMCPServer{}
+
+	tests := []struct {
+		name        string
+		args        map[string]any
+		expectedErr string
+	}{
+		{
+			name:        "empty filters array",
+			args:        map[string]any{"filters": []string{}},
+			expectedErr: "filters array is required and cannot be empty",
+		},
+		{
+			name:        "empty filter name",
+			args:        map[string]any{"filters": []string{""}},
+			expectedErr: "filter name cannot be empty",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			viper.SetConfigFile(configPath)
+			viper.Set("active_filters", []string{"Pod"})
+
+			result, err := s.handleRemoveFilters(context.Background(), mcp.CallToolRequest{
+				Params: mcp.CallToolParams{Arguments: tt.args},
+			})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			text, ok := mcp.AsTextContent(result.Content[0])
+			require.True(t, ok)
+			require.Contains(t, text.Text, tt.expectedErr)
+			require.Equal(t, []string{"Pod"}, viper.GetStringSlice("active_filters"))
+		})
+	}
+}
+
+func TestHandleRemoveFilters_NoneActive(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	viper.SetConfigFile(configPath)
+	viper.Set("active_filters", []string{"Pod"})
+
+	s := &K8sGptMCPServer{}
+	result, err := s.handleRemoveFilters(context.Background(), mcp.CallToolRequest{
+		Params: mcp.CallToolParams{Arguments: map[string]any{"filters": []string{"Service"}}},
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	text, ok := mcp.AsTextContent(result.Content[0])
+	require.True(t, ok)
+	require.Contains(t, text.Text, "None of the specified filters were active")
+}
+
+// The MCP analyze tool is the last entry point that ran analysis without
+// applying the exclusions config: a muted finding still reached MCP clients
+// and, with Explain set, still cost an AI call. The CLI and the server-mode
+// handler both apply exclusions; this asserts the MCP path does too.
+func TestHandleAnalyzeAppliesExclusions(t *testing.T) {
+	pod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "app",
+				State: corev1.ContainerState{
+					Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
+				},
+				LastTerminationState: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137},
+				},
+			}},
+		},
+	}
+	patches := gomonkey.ApplyFunc(kubernetes.NewClient, func(kubecontext, kubeconfig string) (*kubernetes.Client, error) {
+		return &kubernetes.Client{
+			Client: fake.NewSimpleClientset(&pod),
+			Config: &rest.Config{Host: "fake-server"},
+		}, nil
+	})
+	t.Cleanup(patches.Reset)
+
+	viper.Set("verbose", false)
+	viper.Set("custom_analyzers", []interface{}{})
+	t.Cleanup(func() { viper.Set("exclusions", []interface{}{}) })
+
+	s := &K8sGptMCPServer{aiProvider: &ai.AIProvider{}}
+	request := mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{"output": "json"}}}
+
+	// Without exclusions the CrashLoopBackOff finding reaches the MCP client.
+	result, err := s.handleAnalyze(context.Background(), request)
+	require.NoError(t, err)
+	require.False(t, result.IsError, "unexpected tool error: %+v", result.Content)
+	text, ok := mcp.AsTextContent(result.Content[0])
+	require.True(t, ok, "expected text content")
+	require.Contains(t, text.Text, "the last termination reason is OOMKilled")
+
+	// Muting that finding's hash must remove it from the MCP output too.
+	viper.Set("exclusions", []map[string]interface{}{
+		{
+			"reason": "OOMKilled on restarts is a known downstream effect of the JVM heap config",
+			"hash":   analysis.FindingHash("Pod", "default/web", "the last termination reason is OOMKilled container=app pod=web"),
+		},
+	})
+	result, err = s.handleAnalyze(context.Background(), request)
+	require.NoError(t, err)
+	require.False(t, result.IsError, "unexpected tool error: %+v", result.Content)
+	text, ok = mcp.AsTextContent(result.Content[0])
+	require.True(t, ok, "expected text content")
+	require.NotContains(t, text.Text, "the last termination reason is OOMKilled")
 }

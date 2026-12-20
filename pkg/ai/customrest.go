@@ -23,6 +23,7 @@ type CustomRestClient struct {
 	temperature float32
 	topP        float32
 	topK        int32
+	maxTokens   int
 }
 
 type CustomRestRequest struct {
@@ -83,6 +84,7 @@ func (c *CustomRestClient) Configure(config IAIConfig) error {
 	c.temperature = config.GetTemperature()
 	c.topP = config.GetTopP()
 	c.topK = config.GetTopK()
+	c.maxTokens = config.GetMaxTokens()
 	return nil
 }
 
@@ -92,20 +94,41 @@ func (c *CustomRestClient) GetCompletion(ctx context.Context, prompt string) (st
 		Message  string `json:"message"`
 		Prompt   string `json:"prompt,omitempty"`
 	}
-	prompt = strings.NewReplacer("\n", "\\n", "\t", "\\t").Replace(prompt)
+
+	// Try parsing structured JSON prompt (as sent by analysis package).
+	// If unmarshaling fails (e.g. plain text prompt from query, CLI, or interactive mode),
+	// treat the input string directly as the prompt.
 	if err := json.Unmarshal([]byte(prompt), &promptDetail); err != nil {
-		return "", err
+		sanitized := strings.NewReplacer("\n", "\\n", "\t", "\\t").Replace(prompt)
+		if err := json.Unmarshal([]byte(sanitized), &promptDetail); err != nil {
+			promptDetail.Prompt = prompt
+			promptDetail.Message = prompt
+		}
+	}
+	if promptDetail.Prompt == "" && promptDetail.Message == "" {
+		promptDetail.Prompt = prompt
+		promptDetail.Message = prompt
+	} else if promptDetail.Prompt == "" {
+		promptDetail.Prompt = promptDetail.Message
+	} else if promptDetail.Message == "" {
+		promptDetail.Message = promptDetail.Prompt
+	}
+
+	options := map[string]interface{}{
+		"temperature": c.temperature,
+		"top_p":       c.topP,
+		"top_k":       c.topK,
+		"message":     promptDetail.Message,
+		"language":    promptDetail.Language,
+	}
+	// 0 means maxtokens was omitted. Sending it would ask for an empty completion.
+	if c.maxTokens > 0 {
+		options["num_predict"] = c.maxTokens
 	}
 	generateRequest := &CustomRestRequest{
-		Model:  c.model,
-		Prompt: promptDetail.Prompt,
-		Options: map[string]interface{}{
-			"temperature": c.temperature,
-			"top_p":       c.topP,
-			"top_k":       c.topK,
-			"message":     promptDetail.Message,
-			"language":    promptDetail.Language,
-		},
+		Model:   c.model,
+		Prompt:  promptDetail.Prompt,
+		Options: options,
 	}
 	requestBody, err := json.Marshal(generateRequest)
 	if err != nil {
@@ -138,6 +161,9 @@ func (c *CustomRestClient) GetCompletion(ctx context.Context, prompt string) (st
 
 	var result CustomRestResponse
 	if err := json.Unmarshal(responseBody, &result); err != nil {
+		return "", err
+	}
+	if err := checkCompletionContent(result.Response, ""); err != nil {
 		return "", err
 	}
 	return result.Response, nil

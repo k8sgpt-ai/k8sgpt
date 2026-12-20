@@ -74,18 +74,20 @@ func (c *SageMakerAIClient) Configure(config IAIConfig) error {
 	c.model = config.GetModel()
 	c.endpoint = config.GetEndpointName()
 	c.temperature = config.GetTemperature()
-	c.maxTokens = config.GetMaxTokens()
+	c.maxTokens = maxTokensOrDefault(config.GetMaxTokens())
 	c.topP = config.GetTopP()
 	c.topK = config.GetTopK()
 	return nil
 }
 
 func (c *SageMakerAIClient) GetCompletion(_ context.Context, prompt string) (string, error) {
-	// Create a completion request
+	// Callers (analyze, query) already pass the full instruction as prompt,
+	// the same text every other backend sends as the user message. A system
+	// turn used to carry the literal "DEFAULT_PROMPT", which the endpoint
+	// forwarded to the model unchanged.
 	request := Request{
 		Inputs: [][]Message{
 			{
-				{Role: "system", Content: "DEFAULT_PROMPT"},
 				{Role: "user", Content: prompt},
 			},
 		},
@@ -133,6 +135,9 @@ func (c *SageMakerAIClient) GetCompletion(_ context.Context, prompt string) (str
 
 	// Access the content
 	content := generations[0].Generation.Content
+	if err := checkCompletionContent(content, ""); err != nil {
+		return "", err
+	}
 	return content, nil
 }
 

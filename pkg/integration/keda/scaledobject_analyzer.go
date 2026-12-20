@@ -10,6 +10,7 @@ import (
 	kedaSchema "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/kedacore/keda/v2/pkg/generated/clientset/versioned/typed/keda/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -29,6 +30,13 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 	list, err := kClient.ScaledObjects(a.Namespace).List(a.Context, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
+	}
+
+	// HPAs are listed once for the conflict check. If they cannot be listed
+	// (for example, no RBAC permission), the check is skipped.
+	var hpas []autoscalingv2.HorizontalPodAutoscaler
+	if hpaList, err := a.Client.GetClient().AutoscalingV2().HorizontalPodAutoscalers(a.Namespace).List(a.Context, metav1.ListOptions{}); err == nil {
+		hpas = hpaList.Items
 	}
 
 	var preAnalysis = map[string]common.PreAnalysis{}
@@ -93,7 +101,7 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 			for _, container := range podInfo.GetPodSpec().Containers {
 				for _, trigger := range so.Spec.Triggers {
 					if trigger.Type == "cpu" || trigger.Type == "memory" {
-						if container.Resources.Requests == nil || container.Resources.Limits == nil {
+						if len(container.Resources.Requests) == 0 {
 							containers--
 							break
 						}
@@ -122,7 +130,9 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 				Name:      so.Name,
 				UID:       so.UID,
 			})
-			if err == nil && evt != nil && evt.Type != "Normal" {
+			// Skip an event whose message the Ready condition already carries:
+			// the condition check below reports it, and reporting both duplicates it.
+			if err == nil && evt != nil && evt.Type != "Normal" && !readyFalseRepeats(so.Status.Conditions, evt.Message) {
 				failures = append(failures, common.Failure{
 					Text: evt.Message,
 					Sensitive: []common.Sensitive{
@@ -134,6 +144,13 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 				})
 			}
 		}
+
+		failures = append(failures, scaledObjectStatusFailures(so, podInfo != nil, apiDoc)...)
+		if podInfo != nil {
+			failures = append(failures, hpaConflictFailures(so, hpas)...)
+		}
+		failures = append(failures, triggerAuthFailures(a.Context, kClient, a.Client.GetClient(),
+			triggerAuthOwner{Kind: kind, Namespace: so.Namespace, Name: so.Name}, so.Spec.Triggers)...)
 
 		if len(failures) > 0 {
 			preAnalysis[fmt.Sprintf("%s/%s", so.Namespace, so.Name)] = common.PreAnalysis{
@@ -156,6 +173,66 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 	}
 
 	return a.Results, nil
+}
+
+// scaledObjectStatusFailures reports problems that KEDA records on the
+// ScaledObject itself, so they are found even after the related Events have
+// expired. targetResolved is false when the scale target is missing or of an
+// unsupported kind; that is already reported with a more specific message, so
+// the Ready=False condition KEDA sets for it is not reported again.
+func scaledObjectStatusFailures(so kedaSchema.ScaledObject, targetResolved bool, apiDoc kubernetes.K8sApiReference) []common.Failure {
+	var failures []common.Failure
+
+	sensitive := []common.Sensitive{
+		{Unmasked: so.Name, Masked: util.MaskString(so.Name)},
+	}
+	if so.Spec.ScaleTargetRef != nil && so.Spec.ScaleTargetRef.Name != "" {
+		sensitive = append(sensitive, common.Sensitive{
+			Unmasked: so.Spec.ScaleTargetRef.Name,
+			Masked:   util.MaskString(so.Spec.ScaleTargetRef.Name),
+		})
+	}
+
+	if so.Spec.MinReplicaCount != nil && *so.Spec.MinReplicaCount > so.GetHPAMaxReplicas() {
+		failures = append(failures, common.Failure{
+			Text: fmt.Sprintf("ScaledObject %s/%s has minReplicaCount %d greater than maxReplicaCount %d.",
+				so.Namespace, so.Name, *so.Spec.MinReplicaCount, so.GetHPAMaxReplicas()),
+			KubernetesDoc: apiDoc.GetApiDocV2("spec.minReplicaCount"),
+			Sensitive:     sensitive,
+		})
+	}
+
+	if ready := so.Status.Conditions.GetReadyCondition(); targetResolved && ready.IsFalse() {
+		failures = append(failures, common.Failure{
+			Text:      fmt.Sprintf("ScaledObject %s/%s is not ready (%s): %s", so.Namespace, so.Name, ready.Reason, ready.Message),
+			Sensitive: sensitive,
+		})
+	}
+
+	if fallback := so.Status.Conditions.GetFallbackCondition(); fallback.IsTrue() {
+		failures = append(failures, common.Failure{
+			Text: fmt.Sprintf("ScaledObject %s/%s is running on fallback replicas because at least one trigger is failing (%s): %s",
+				so.Namespace, so.Name, fallback.Reason, fallback.Message),
+			Sensitive: sensitive,
+		})
+	}
+
+	return failures
+}
+
+// readyFalseRepeats reports whether a ScaledObject's or ScaledJob's Ready
+// condition is False and says the same as the given Event message, one
+// containing the other. KEDA often wraps the scaler error in the condition,
+// for example "failed to ensure HPA is correctly created for ScaledObject:
+// <scaler error>", while the Warning Event carries only "<scaler error>"; for
+// a failed Job it is the other way round ("Failed to create job <name>-:
+// <error>" in the Event, "<error>" in the condition).
+func readyFalseRepeats(conditions kedaSchema.Conditions, message string) bool {
+	ready := conditions.GetReadyCondition()
+	if !ready.IsFalse() || message == "" || ready.Message == "" {
+		return false
+	}
+	return strings.Contains(ready.Message, message) || strings.Contains(message, ready.Message)
 }
 
 type PodInfo interface {

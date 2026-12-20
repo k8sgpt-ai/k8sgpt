@@ -30,6 +30,16 @@ func (ClusterServiceVersionAnalyzer) Analyze(a common.Analyzer) ([]common.Result
 
 	var results []common.Result
 	for _, item := range list.Items {
+		// OLM copies a CSV into every namespace its OperatorGroup targets.
+		// A copy mirrors the original's status, so reporting it would repeat
+		// the original's failure once per namespace with the reason "Copied"
+		// instead of the real one. Skip copies only when every namespace is
+		// analyzed, where the original is reported; a run limited to one
+		// namespace may see only the copy.
+		if a.Namespace == "" && isCopiedCSV(item) {
+			continue
+		}
+
 		ns := item.GetNamespace()
 		name := item.GetName()
 		phase, _, _ := unstructured.NestedString(item.Object, "status", "phase")
@@ -59,4 +69,15 @@ func (ClusterServiceVersionAnalyzer) Analyze(a common.Analyzer) ([]common.Result
 		}
 	}
 	return results, nil
+}
+
+// isCopiedCSV reports whether OLM created csv as a copy of a CSV in another
+// namespace. OLM sets status.reason to "Copied" and the olm.copiedFrom label
+// on every copy.
+func isCopiedCSV(csv unstructured.Unstructured) bool {
+	if reason, _, _ := unstructured.NestedString(csv.Object, "status", "reason"); reason == "Copied" {
+		return true
+	}
+	_, ok := csv.GetLabels()["olm.copiedFrom"]
+	return ok
 }

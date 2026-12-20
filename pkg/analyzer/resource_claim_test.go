@@ -74,6 +74,100 @@ func TestResourceClaimAnalyzerReportsMissingDeviceClass(t *testing.T) {
 	)
 }
 
+func TestResourceClaimAnalyzerChecksFirstAvailableSubRequests(t *testing.T) {
+	tests := []struct {
+		name           string
+		requests       []resourcev1beta1.DeviceRequest
+		expectedErrors []string
+	}{
+		{
+			name: "all subrequest device classes exist",
+			requests: []resourcev1beta1.DeviceRequest{
+				{
+					Name: "accelerator",
+					FirstAvailable: []resourcev1beta1.DeviceSubRequest{
+						{Name: "large", DeviceClassName: "gpu"},
+						{Name: "small", DeviceClassName: "gpu"},
+					},
+				},
+			},
+		},
+		{
+			name: "subrequest references missing device class",
+			requests: []resourcev1beta1.DeviceRequest{
+				{
+					Name: "accelerator",
+					FirstAvailable: []resourcev1beta1.DeviceSubRequest{
+						{Name: "large", DeviceClassName: "gpu"},
+						{Name: "small", DeviceClassName: "missing-class"},
+					},
+				},
+			},
+			expectedErrors: []string{
+				"ResourceClaim workload-devices references DeviceClass missing-class which does not exist.",
+			},
+		},
+		{
+			name: "missing device class reported once across requests and subrequests",
+			requests: []resourcev1beta1.DeviceRequest{
+				{Name: "network", DeviceClassName: "missing-class"},
+				{
+					Name: "accelerator",
+					FirstAvailable: []resourcev1beta1.DeviceSubRequest{
+						{Name: "large", DeviceClassName: "missing-class"},
+						{Name: "small", DeviceClassName: "other-missing-class"},
+					},
+				},
+			},
+			expectedErrors: []string{
+				"ResourceClaim workload-devices references DeviceClass missing-class which does not exist.",
+				"ResourceClaim workload-devices references DeviceClass other-missing-class which does not exist.",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := common.Analyzer{
+				Client: &kubernetes.Client{
+					Client: fake.NewSimpleClientset(
+						&resourcev1beta1.DeviceClass{
+							ObjectMeta: metav1.ObjectMeta{Name: "gpu"},
+						},
+						&resourcev1beta1.ResourceClaim{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "workload-devices",
+								Namespace: "default",
+							},
+							Spec: resourcev1beta1.ResourceClaimSpec{
+								Devices: resourcev1beta1.DeviceClaim{
+									Requests: tt.requests,
+								},
+							},
+						},
+					),
+				},
+				Context:   context.Background(),
+				Namespace: "default",
+			}
+
+			results, err := (ResourceClaimAnalyzer{}).Analyze(config)
+			require.NoError(t, err)
+			if len(tt.expectedErrors) == 0 {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			require.Equal(t, "default/workload-devices", results[0].Name)
+			var errors []string
+			for _, failure := range results[0].Error {
+				errors = append(errors, failure.Text)
+			}
+			require.Equal(t, tt.expectedErrors, errors)
+		})
+	}
+}
+
 func TestResourceClaimAnalyzerAppliesClaimSelectorOnly(t *testing.T) {
 	config := common.Analyzer{
 		Client: &kubernetes.Client{

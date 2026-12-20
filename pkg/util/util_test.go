@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io/fs"
 	"testing"
 	"time"
 
@@ -90,6 +91,54 @@ func TestFetchLatestEventScopesToObjectIdentity(t *testing.T) {
 		"involvedObject.kind=Job,involvedObject.name=worker,involvedObject.uid=job-uid",
 		listAction.GetListRestrictions().Fields.String(),
 	)
+}
+
+func TestFetchLatestEventUsesEventTimeAndSeries(t *testing.T) {
+	pod := v1.ObjectReference{Kind: "Pod", Namespace: "default", Name: "web"}
+	legacy := &v1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "legacy", Namespace: "default"},
+		InvolvedObject: pod,
+		Reason:         "Scheduled",
+		FirstTimestamp: metav1.NewTime(time.Unix(100, 0)),
+		LastTimestamp:  metav1.NewTime(time.Unix(100, 0)),
+	}
+	tests := []struct {
+		name  string
+		event *v1.Event
+	}{
+		{
+			// Events written through the events.k8s.io API set only eventTime.
+			name: "eventTime only",
+			event: &v1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "newer", Namespace: "default"},
+				InvolvedObject: pod,
+				Reason:         "FailedMount",
+				EventTime:      metav1.NewMicroTime(time.Unix(200, 0)),
+			},
+		},
+		{
+			// A repeated events.k8s.io event keeps its first eventTime and records the latest occurrence in series.
+			name: "series lastObservedTime",
+			event: &v1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "newer", Namespace: "default"},
+				InvolvedObject: pod,
+				Reason:         "FailedMount",
+				EventTime:      metav1.NewMicroTime(time.Unix(50, 0)),
+				Series:         &v1.EventSeries{Count: 3, LastObservedTime: metav1.NewMicroTime(time.Unix(200, 0))},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kubeClient := &kubernetes.Client{Client: fake.NewSimpleClientset(legacy.DeepCopy(), tt.event)}
+
+			event, err := FetchLatestEvent(context.Background(), kubeClient, pod)
+
+			require.NoError(t, err)
+			require.NotNil(t, event)
+			require.Equal(t, "newer", event.Name)
+		})
+	}
 }
 
 func TestGetParent(t *testing.T) {
@@ -744,29 +793,19 @@ func TestFileExists(t *testing.T) {
 }
 
 func TestEnsureDirExists(t *testing.T) {
-	tests := []struct {
-		dir string
-		err string
-	}{
-		{
-			dir: "",
-			err: "mkdir : no such file or directory",
-		},
-		{
-			dir: "./",
-		},
-	}
-	for _, tt := range tests {
-		tt := tt
-		t.Run(tt.dir, func(t *testing.T) {
-			err := EnsureDirExists(tt.dir)
-			if tt.err == "" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, tt.err)
-			}
-		})
-	}
+	t.Run("empty dir", func(t *testing.T) {
+		// An empty name cannot be turned into a directory. Assert the failure
+		// itself rather than the surrounding wording: mkdir says "no such file
+		// or directory" on Unix and "The system cannot find the path specified."
+		// on Windows, so matching on the text only ever passed on one platform.
+		err := EnsureDirExists("")
+		require.Error(t, err)
+		require.ErrorIs(t, err, fs.ErrNotExist, "an empty name reports a missing path on every platform")
+	})
+
+	t.Run("./", func(t *testing.T) {
+		require.NoError(t, EnsureDirExists("./"))
+	})
 }
 
 func TestMapToString(t *testing.T) {
@@ -872,9 +911,12 @@ func TestNewHeaders(t *testing.T) {
 
 func TestLabelStrToSelector(t *testing.T) {
 	// empty case returns nil
-	require.Nil(t, LabelStrToSelector(""))
+	sel, err := LabelStrToSelector("")
+	require.NoError(t, err)
+	require.Nil(t, sel)
 
-	sel := LabelStrToSelector("key=value,foo=bar")
+	sel, err = LabelStrToSelector("key=value,foo=bar")
+	require.NoError(t, err)
 	require.NotNil(t, sel)
 
 	// matches exact set
@@ -884,6 +926,36 @@ func TestLabelStrToSelector(t *testing.T) {
 	// does not match different values
 	m2 := map[string]string{"key": "other", "foo": "bar"}
 	require.False(t, sel.Matches(labels.Set(m2)))
+}
+
+func TestLabelStrToSelectorOperators(t *testing.T) {
+	web := labels.Set{"app": "web", "tier": "frontend"}
+	db := labels.Set{"app": "db"}
+
+	tests := []struct {
+		selector string
+		matchWeb bool
+		matchDB  bool
+	}{
+		{selector: "app==web", matchWeb: true, matchDB: false},
+		{selector: "app!=web", matchWeb: false, matchDB: true},
+		{selector: "app = web", matchWeb: true, matchDB: false},
+		{selector: "app in (web,api)", matchWeb: true, matchDB: false},
+		{selector: "app notin (web)", matchWeb: false, matchDB: true},
+		{selector: "tier", matchWeb: true, matchDB: false},
+		{selector: "!tier", matchWeb: false, matchDB: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.selector, func(t *testing.T) {
+			sel, err := LabelStrToSelector(tt.selector)
+			require.NoError(t, err)
+			require.Equal(t, tt.matchWeb, sel.Matches(web))
+			require.Equal(t, tt.matchDB, sel.Matches(db))
+		})
+	}
+
+	_, err := LabelStrToSelector("app in (web")
+	require.Error(t, err)
 }
 
 func TestCaptureOutput(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -273,18 +274,28 @@ func FetchLatestEvent(ctx context.Context, kubernetesClient *kubernetes.Client, 
 			(object.UID != "" && event.InvolvedObject.UID != object.UID) {
 			continue
 		}
-		if latestEvent == nil {
-			// this is required, as a pointer to a loop variable would always yield the latest value in the range
-			e := event
-			latestEvent = &e
-		}
-		if event.LastTimestamp.After(latestEvent.LastTimestamp.Time) {
+		if latestEvent == nil || EventTime(&event).After(EventTime(latestEvent)) {
 			// this is required, as a pointer to a loop variable would always yield the latest value in the range
 			e := event
 			latestEvent = &e
 		}
 	}
 	return latestEvent, nil
+}
+
+// EventTime is when an event was last seen, from whichever timestamp its reporter filled in.
+// Events recorded through the events.k8s.io API leave lastTimestamp unset and use eventTime
+// and series.lastObservedTime instead.
+func EventTime(evt *v1.Event) time.Time {
+	switch {
+	case evt.Series != nil && !evt.Series.LastObservedTime.IsZero():
+		return evt.Series.LastObservedTime.Time
+	case !evt.LastTimestamp.IsZero():
+		return evt.LastTimestamp.Time
+	case !evt.EventTime.IsZero():
+		return evt.EventTime.Time
+	}
+	return evt.FirstTimestamp.Time
 }
 
 // NewHeaders parses a slice of strings in the format "key:value" into []http.Header
@@ -320,18 +331,15 @@ func NewHeaders(customHeaders []string) []http.Header {
 	return result
 }
 
-func LabelStrToSelector(labelStr string) labels.Selector {
+// LabelStrToSelector parses a label selector string, such as the value of the
+// --selector flag, with the same syntax as kubectl and the API server, so the
+// '=', '==', '!=', set-based and existence requirements are all honored.
+// An empty string yields a nil selector.
+func LabelStrToSelector(labelStr string) (labels.Selector, error) {
 	if labelStr == "" {
-		return nil
+		return nil, nil
 	}
-	labelSelectorMap := make(map[string]string)
-	for _, s := range strings.Split(labelStr, ",") {
-		parts := strings.SplitN(s, "=", 2)
-		if len(parts) == 2 {
-			labelSelectorMap[parts[0]] = parts[1]
-		}
-	}
-	return labels.SelectorFromSet(labels.Set(labelSelectorMap))
+	return labels.Parse(labelStr)
 }
 
 // CaptureOutput captures the output of a function that writes to stdout

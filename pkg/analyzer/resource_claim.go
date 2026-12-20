@@ -68,33 +68,53 @@ func (ResourceClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error)
 		var failures []common.Failure
 		reportedDeviceClasses := make(map[string]struct{})
 
+		// A request names its DeviceClass either directly or, when it uses a
+		// prioritized list (firstAvailable), in each of its subrequests.
+		type deviceClassReference struct {
+			name  string
+			field string
+		}
+		var references []deviceClassReference
 		for _, request := range claim.Spec.Devices.Requests {
-			if request.DeviceClassName == "" {
+			references = append(references, deviceClassReference{
+				name:  request.DeviceClassName,
+				field: "spec.devices.requests.deviceClassName",
+			})
+			for _, subRequest := range request.FirstAvailable {
+				references = append(references, deviceClassReference{
+					name:  subRequest.DeviceClassName,
+					field: "spec.devices.requests.firstAvailable.deviceClassName",
+				})
+			}
+		}
+
+		for _, reference := range references {
+			if reference.name == "" {
 				continue
 			}
-			if _, ok := knownDeviceClasses[request.DeviceClassName]; ok {
+			if _, ok := knownDeviceClasses[reference.name]; ok {
 				continue
 			}
-			if _, ok := reportedDeviceClasses[request.DeviceClassName]; ok {
+			if _, ok := reportedDeviceClasses[reference.name]; ok {
 				continue
 			}
-			reportedDeviceClasses[request.DeviceClassName] = struct{}{}
+			reportedDeviceClasses[reference.name] = struct{}{}
 
 			failures = append(failures, common.Failure{
 				Text: fmt.Sprintf(
 					"ResourceClaim %s references DeviceClass %s which does not exist.",
 					claim.Name,
-					request.DeviceClassName,
+					reference.name,
 				),
-				KubernetesDoc: apiDoc.GetApiDocV2("spec.devices.requests.deviceClassName"),
+				KubernetesDoc: apiDoc.GetApiDocV2(reference.field),
 				Sensitive: []common.Sensitive{
 					{
 						Unmasked: claim.Name,
 						Masked:   util.MaskString(claim.Name),
 					},
 					{
-						Unmasked: request.DeviceClassName,
-						Masked:   util.MaskString(request.DeviceClassName),
+						Unmasked: reference.name,
+						Masked:   util.MaskString(reference.name),
 					},
 				},
 			})
