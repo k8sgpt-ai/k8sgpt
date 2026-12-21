@@ -1056,3 +1056,34 @@ func TestNewAnalysis_CustomHeaders(t *testing.T) {
 	require.Equal(t, []string{"config-val-2"}, merged.Values("X-Config-Header-2"))
 	require.Equal(t, []string{"not-overridden"}, merged.Values("Different-Header-Key"))
 }
+
+func TestRunCustomAnalysisClientErrorReleasesSemaphore(t *testing.T) {
+	// "%zz" is an invalid URL escape, so creating the gRPC client fails.
+	invalid := map[string]interface{}{"url": "%zz", "port": "2333"}
+	viper.Set("custom_analyzers", []map[string]interface{}{
+		{"name": "first", "connection": invalid},
+		{"name": "second", "connection": invalid},
+	})
+	t.Cleanup(func() { viper.Set("custom_analyzers", nil) })
+
+	analysisObj := &Analysis{
+		MaxConcurrency: 1,
+	}
+
+	done := make(chan struct{})
+	go func() {
+		analysisObj.RunCustomAnalysis()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunCustomAnalysis deadlocked after a client creation error")
+	}
+
+	require.ElementsMatch(t, []string{
+		"Client creation error for first analyzer",
+		"Client creation error for second analyzer",
+	}, analysisObj.Errors)
+}
