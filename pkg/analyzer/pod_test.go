@@ -655,3 +655,179 @@ func TestPodAnalyzerProbeKills(t *testing.T) {
 		})
 	}
 }
+
+func TestPodAnalyzerInitContainerFailedMount(t *testing.T) {
+	const failedMountMsg = `MountVolume.SetUp failed for volume "cfg" : configmap "app-config" not found`
+	const sandboxMsg = "Failed to create pod sandbox: network plugin is not ready"
+
+	podEvent := func(reason, message string) *v1.Event {
+		return &v1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: "evt-1", Namespace: "default"},
+			InvolvedObject: v1.ObjectReference{
+				Kind:      "Pod",
+				Name:      "sample",
+				Namespace: "default",
+			},
+			Reason:  reason,
+			Message: message,
+			Type:    v1.EventTypeWarning,
+		}
+	}
+
+	tests := []struct {
+		name    string
+		objects []runtime.Object
+		want    string // substring of the single failure; empty means no result
+	}{
+		{
+			name: "pending pod with init container and FailedMount reports once",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						InitContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "prepare",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+					},
+				},
+				podEvent("FailedMount", failedMountMsg),
+			},
+			want: failedMountMsg,
+		},
+		{
+			name: "pending pod with multiple init and app containers reports FailedCreatePodSandBox once",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						InitContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "init-1",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+							{
+								Name:  "init-2",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+							},
+						},
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app-1",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+							{
+								Name:  "app-2",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+					},
+				},
+				podEvent("FailedCreatePodSandBox", sandboxMsg),
+			},
+			want: sandboxMsg,
+		},
+		{
+			name: "pending pod with running init container and normal event reports no failure",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						InitContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "prepare",
+								State: v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+							},
+						},
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+					},
+				},
+				podEvent("Started", "Started container prepare"),
+			},
+		},
+		{
+			name: "pending pod with failed init container reports init container termination",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						InitContainerStatuses: []v1.ContainerStatus{
+							{
+								Name: "prepare",
+								State: v1.ContainerState{
+									Terminated: &v1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"},
+								},
+							},
+						},
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+					},
+				},
+				podEvent("Created", "Created container prepare"),
+			},
+			want: "the termination reason is Error exitCode=1 container=prepare pod=sample",
+		},
+		{
+			name: "pending pod with multiple ContainerCreating containers reports FailedMount once",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+							},
+							{
+								Name:  "sidecar",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+							},
+						},
+					},
+				},
+				podEvent("FailedMount", failedMountMsg),
+			},
+			want: failedMountMsg,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(tt.objects...)},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			require.NoError(t, err)
+			if tt.want == "" {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			require.Len(t, results[0].Error, 1)
+			require.Contains(t, results[0].Error[0].Text, tt.want)
+		})
+	}
+}
