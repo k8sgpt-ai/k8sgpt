@@ -45,17 +45,19 @@ func (PvcAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// Check for Pending PVCs
 		if pvc.Status.Phase == appsv1.ClaimPending {
 
-			// parse the event log and append details
+			// parse the event log and append details. While a claim is pending, the
+			// PV controller keeps sending ExternalProvisioning events, so the
+			// failure is often not the latest event of the claim.
 			evt, err := util.FetchLatestEvent(a.Context, a.Client, appsv1.ObjectReference{
 				Kind:      kind,
 				Namespace: pvc.Namespace,
 				Name:      pvc.Name,
 				UID:       pvc.UID,
-			})
+			}, "ProvisioningFailed", "FailedBinding")
 			if err != nil || evt == nil {
 				continue
 			}
-			if (evt.Reason == "ProvisioningFailed" || evt.Reason == "FailedBinding") && evt.Message != "" {
+			if evt.Message != "" {
 				failures = append(failures, common.Failure{
 					Text:      evt.Message,
 					Sensitive: []common.Sensitive{},

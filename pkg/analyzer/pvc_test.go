@@ -285,6 +285,41 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 	}
 }
 
+func TestPvcAnalyzerReportsFailureBehindNewerNormalEvent(t *testing.T) {
+	pvc := &appsv1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "default", UID: "pvc-uid"},
+		Status:     appsv1.PersistentVolumeClaimStatus{Phase: appsv1.ClaimPending},
+	}
+	event := func(eventType, reason, message string, second int64) *appsv1.Event {
+		return &appsv1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: message, Namespace: pvc.Namespace},
+			InvolvedObject: appsv1.ObjectReference{
+				Kind: "PersistentVolumeClaim", Namespace: pvc.Namespace, Name: pvc.Name, UID: pvc.UID,
+			},
+			Type:          eventType,
+			Reason:        reason,
+			Message:       message,
+			LastTimestamp: metav1.Unix(second, 0),
+		}
+	}
+
+	results, err := PvcAnalyzer{}.Analyze(common.Analyzer{
+		Client: &kubernetes.Client{Client: fake.NewSimpleClientset(
+			pvc,
+			event(appsv1.EventTypeWarning, "ProvisioningFailed", "first-failure", 1),
+			event(appsv1.EventTypeWarning, "ProvisioningFailed", "second-failure", 2),
+			event(appsv1.EventTypeNormal, "Provisioning", "provisioning", 3),
+			event(appsv1.EventTypeNormal, "ExternalProvisioning", "waiting", 4),
+		)},
+		Context:   context.Background(),
+		Namespace: pvc.Namespace,
+	})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Error, 1)
+	require.Equal(t, "second-failure", results[0].Error[0].Text)
+}
+
 func TestPvcAnalyzerLabelSelectorFiltering(t *testing.T) {
 	config := common.Analyzer{
 		Client: &kubernetes.Client{
