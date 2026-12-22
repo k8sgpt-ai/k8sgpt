@@ -17,6 +17,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
@@ -75,10 +76,29 @@ func withRestarts(n int32, reason string, exitCode int32) dnsPodOpt {
 		cs := v1.ContainerStatus{Name: "coredns", RestartCount: n}
 		if reason != "" {
 			cs.LastTerminationState = v1.ContainerState{
-				Terminated: &v1.ContainerStateTerminated{Reason: reason, ExitCode: exitCode},
+				Terminated: &v1.ContainerStateTerminated{
+					Reason:     reason,
+					ExitCode:   exitCode,
+					FinishedAt: metav1.NewTime(time.Now().Add(-5 * time.Minute)),
+				},
 			}
 		}
 		p.Status.ContainerStatuses = []v1.ContainerStatus{cs}
+	}
+}
+
+// withLastTerminationAt moves the container's last termination to a given age.
+func withLastTerminationAt(age time.Duration) dnsPodOpt {
+	return func(p *v1.Pod) {
+		p.Status.ContainerStatuses[0].LastTerminationState.Terminated.FinishedAt = metav1.NewTime(time.Now().Add(-age))
+	}
+}
+
+func withCrashLoopBackOff() dnsPodOpt {
+	return func(p *v1.Pod) {
+		p.Status.ContainerStatuses[0].State = v1.ContainerState{
+			Waiting: &v1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
+		}
 	}
 }
 
@@ -281,6 +301,44 @@ func TestDNSAnalyzerFewRestartsIgnored(t *testing.T) {
 	got := runDNSAnalyzer(t, "",
 		dnsService(), dnsNode("n1"), dnsNode("n2"),
 		dnsPod("coredns-a", "n1", true, withRestarts(2, "Error", 1)),
+		dnsPod("coredns-b", "n2", true),
+	)
+	require.Empty(t, got)
+}
+
+func TestDNSAnalyzerOldRestartsIgnored(t *testing.T) {
+	// A pod that restarted many times long ago and is healthy now must not be
+	// reported, nor pull in the NodeLocal DNSCache finding.
+	got := runDNSAnalyzer(t, "",
+		dnsService(), dnsNode("n1"), dnsNode("n2"),
+		dnsPod("coredns-a", "n1", true, withRestarts(9, "OOMKilled", 137), withMemoryLimit("64Mi"), withLastTerminationAt(90*24*time.Hour)),
+		dnsPod("coredns-b", "n2", true),
+	)
+	require.Empty(t, got)
+}
+
+func TestDNSAnalyzerRestartsJustOutsideWindowIgnored(t *testing.T) {
+	got := runDNSAnalyzer(t, "",
+		dnsService(), dnsNode("n1"), dnsNode("n2"),
+		dnsPod("coredns-a", "n1", true, withRestarts(4, "Error", 1), withLastTerminationAt(2*time.Hour)),
+		dnsPod("coredns-b", "n2", true),
+	)
+	require.Empty(t, got)
+}
+
+func TestDNSAnalyzerCrashLoopBackOffCountsEvenIfLastExitOld(t *testing.T) {
+	got := runDNSAnalyzer(t, "",
+		dnsService(), dnsNode("n1"), dnsNode("n2"),
+		dnsPod("coredns-a", "n1", false, withRestarts(5, "Error", 1), withLastTerminationAt(3*time.Hour), withCrashLoopBackOff()),
+		dnsPod("coredns-b", "n2", true),
+	)
+	requireContains(t, got["kube-system/coredns-a"], "restarted 5 times, last exiting with code 1 (Error)")
+}
+
+func TestDNSAnalyzerRestartsWithoutTerminationTimeIgnored(t *testing.T) {
+	got := runDNSAnalyzer(t, "",
+		dnsService(), dnsNode("n1"), dnsNode("n2"),
+		dnsPod("coredns-a", "n1", true, withRestarts(4, "", 0)),
 		dnsPod("coredns-b", "n2", true),
 	)
 	require.Empty(t, got)

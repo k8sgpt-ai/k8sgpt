@@ -16,6 +16,7 @@ package analyzer
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
@@ -39,6 +40,10 @@ const (
 	// dnsRestartThreshold is how many restarts of a DNS container are worth
 	// reporting: every pod in the cluster depends on these, so a few is enough.
 	dnsRestartThreshold = 3
+	// dnsRecentRestartWindow bounds how long ago a DNS container's last
+	// termination may be for its restarts to count. RestartCount only grows
+	// over a pod's life, so old restarts alone say nothing about DNS today.
+	dnsRecentRestartWindow = time.Hour
 )
 
 // dnsReferenceMemoryLimit is the CoreDNS memory limit in the kubeadm addon
@@ -109,7 +114,7 @@ func (DNSAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		if pod.DeletionTimestamp != nil {
 			continue
 		}
-		ready := isPodReady(pod)
+		ready := dnsIsPodReady(pod)
 		if ready {
 			readyPods++
 			if pod.Spec.NodeName != "" {
@@ -143,7 +148,7 @@ func (DNSAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			Text: fmt.Sprintf("cluster DNS Service %s has only 1 ready pod across %d schedulable nodes, so losing that pod or its node stops DNS for the whole cluster", serviceKey, schedulableNodes),
 		})
 	case len(readyNodes) == 1 && schedulableNodes > 1:
-		node := onlyKey(readyNodes)
+		node := dnsOnlyKey(readyNodes)
 		serviceFailures = append(serviceFailures, common.Failure{
 			Text: fmt.Sprintf("all %d ready pods of cluster DNS Service %s run on the same node %s, so losing that node stops DNS for the whole cluster", readyPods, serviceKey, node),
 			Sensitive: []common.Sensitive{
@@ -219,7 +224,7 @@ func dnsPodFailures(pod v1.Pod, ready bool) []common.Failure {
 	}
 
 	for _, cs := range pod.Status.ContainerStatuses {
-		if cs.RestartCount < dnsRestartThreshold {
+		if cs.RestartCount < dnsRestartThreshold || !dnsRestartsAreRecent(cs) {
 			continue
 		}
 		last := cs.LastTerminationState.Terminated
@@ -250,7 +255,20 @@ func dnsPodFailures(pod v1.Pod, ready bool) []common.Failure {
 	return failures
 }
 
-func isPodReady(pod v1.Pod) bool {
+// dnsRestartsAreRecent reports whether a container's restarts reflect a
+// current problem: it is crash-looping now, or last terminated within
+// dnsRecentRestartWindow.
+func dnsRestartsAreRecent(cs v1.ContainerStatus) bool {
+	if w := cs.State.Waiting; w != nil && w.Reason == "CrashLoopBackOff" {
+		return true
+	}
+	if last := cs.LastTerminationState.Terminated; last != nil && !last.FinishedAt.IsZero() {
+		return time.Since(last.FinishedAt.Time) <= dnsRecentRestartWindow
+	}
+	return false
+}
+
+func dnsIsPodReady(pod v1.Pod) bool {
 	for _, cond := range pod.Status.Conditions {
 		if cond.Type == v1.PodReady {
 			return cond.Status == v1.ConditionTrue
@@ -259,7 +277,7 @@ func isPodReady(pod v1.Pod) bool {
 	return false
 }
 
-func onlyKey(m map[string]struct{}) string {
+func dnsOnlyKey(m map[string]struct{}) string {
 	for k := range m {
 		return k
 	}
