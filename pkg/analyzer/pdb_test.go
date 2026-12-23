@@ -441,3 +441,39 @@ func TestPodDisruptionBudgetAnalyzerMatchExpressionOperatorPhrasing(t *testing.T
 		})
 	}
 }
+
+func TestPodDisruptionBudgetAnalyzerReportsMatchLabelsInFixedOrder(t *testing.T) {
+	config := common.Analyzer{
+		Client: &kubernetes.Client{Client: fake.NewSimpleClientset(
+			&policyv1.PodDisruptionBudget{
+				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+				Spec: policyv1.PodDisruptionBudgetSpec{
+					MinAvailable: &intstr.IntOrString{IntVal: 1},
+					Selector:     &metav1.LabelSelector{MatchLabels: map[string]string{"d": "4", "b": "2", "a": "1", "c": "3"}},
+				},
+				Status: policyv1.PodDisruptionBudgetStatus{Conditions: []metav1.Condition{
+					{Type: "DisruptionAllowed", Status: "False", Reason: "InsufficientPods"},
+				}},
+			},
+		)},
+		Context: context.Background(),
+	}
+
+	// Go starts every loop over a map at a random entry, so one run proves nothing.
+	for range 20 {
+		results, err := (PdbAnalyzer{}).Analyze(config)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+
+		var texts []string
+		for _, failure := range results[0].Error {
+			texts = append(texts, failure.Text)
+		}
+		require.Equal(t, []string{
+			"InsufficientPods, expected pdb pod label a=1",
+			"InsufficientPods, expected pdb pod label b=2",
+			"InsufficientPods, expected pdb pod label c=3",
+			"InsufficientPods, expected pdb pod label d=4",
+		}, texts)
+	}
+}

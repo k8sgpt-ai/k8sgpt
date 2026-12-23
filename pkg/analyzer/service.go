@@ -15,7 +15,9 @@ package analyzer
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 
 	"github.com/fatih/color"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,7 +70,10 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				continue
 			}
 
-			for k, v := range svc.Spec.Selector {
+			// Sorted, so that the same finding reads the same in every analysis.
+			// The AI cache and the Results of the operator depend on it.
+			for _, k := range slices.Sorted(maps.Keys(svc.Spec.Selector)) {
+				v := svc.Spec.Selector[k]
 				doc := apiDoc.GetApiDocV2("spec.selector")
 
 				failures = append(failures, common.Failure{
