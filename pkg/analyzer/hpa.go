@@ -83,6 +83,11 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					Text:      condition.Message,
 					Sensitive: []common.Sensitive{},
 				})
+			case autoscalingv2.ScaledToZero:
+				// ScaledToZero only says whether the HPA controller scaled the
+				// target to zero. With the HPAScaleToZero feature gate, on by
+				// default since Kubernetes 1.37, it is set on every rescale and
+				// False is the normal state, so neither value is a fault.
 			default:
 				if condition.Status == corev1.ConditionFalse {
 					failures = append(failures, common.Failure{

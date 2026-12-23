@@ -69,6 +69,7 @@ var additionalAnalyzerMap = map[string]common.IAnalyzer{
 	"ResourceClaim":             ResourceClaimAnalyzer{},
 	"NodeClaim":                 NodeClaimAnalyzer{},
 	"NodePool":                  NodePoolAnalyzer{},
+	"DNS":                       DNSAnalyzer{},
 }
 
 func ListFilters() ([]string, []string, []string) {

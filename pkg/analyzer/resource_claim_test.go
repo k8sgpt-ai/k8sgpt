@@ -20,7 +20,8 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/stretchr/testify/require"
-	resourcev1beta1 "k8s.io/api/resource/v1beta1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -32,25 +33,25 @@ func TestResourceClaimAnalyzerReportsMissingDeviceClass(t *testing.T) {
 	config := common.Analyzer{
 		Client: &kubernetes.Client{
 			Client: fake.NewSimpleClientset(
-				&resourcev1beta1.DeviceClass{
+				&resourcev1.DeviceClass{
 					ObjectMeta: metav1.ObjectMeta{Name: "gpu"},
 				},
-				&resourcev1beta1.ResourceClaim{
+				&resourcev1.ResourceClaim{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "workload-devices",
 						Namespace: "default",
 					},
-					Spec: resourcev1beta1.ResourceClaimSpec{
-						Devices: resourcev1beta1.DeviceClaim{
-							Requests: []resourcev1beta1.DeviceRequest{
-								{Name: "accelerator", DeviceClassName: "gpu"},
-								{Name: "network", DeviceClassName: "missing-class"},
-								{Name: "network-copy", DeviceClassName: "missing-class"},
+					Spec: resourcev1.ResourceClaimSpec{
+						Devices: resourcev1.DeviceClaim{
+							Requests: []resourcev1.DeviceRequest{
+								{Name: "accelerator", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu"}},
+								{Name: "network", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "missing-class"}},
+								{Name: "network-copy", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "missing-class"}},
 							},
 						},
 					},
 				},
-				&resourcev1beta1.ResourceClaim{
+				&resourcev1.ResourceClaim{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "no-device-requests",
 						Namespace: "default",
@@ -74,18 +75,55 @@ func TestResourceClaimAnalyzerReportsMissingDeviceClass(t *testing.T) {
 	)
 }
 
+func TestResourceClaimAnalyzerReadsResourceV1(t *testing.T) {
+	client := fake.NewSimpleClientset(
+		&resourcev1.ResourceClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "workload-devices",
+				Namespace: "default",
+			},
+			Spec: resourcev1.ResourceClaimSpec{
+				Devices: resourcev1.DeviceClaim{
+					Requests: []resourcev1.DeviceRequest{
+						{Name: "accelerator", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "missing-class"}},
+					},
+				},
+			},
+		},
+	)
+	// Like the API server of a default cluster, serve resource.k8s.io only at
+	// v1 and answer the beta versions with NotFound.
+	client.PrependReactor("*", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		gvr := action.GetResource()
+		if gvr.Group == resourcev1.GroupName && gvr.Version != resourcev1.SchemeGroupVersion.Version {
+			return true, nil, apierrors.NewNotFound(gvr.GroupResource(), "")
+		}
+		return false, nil, nil
+	})
+	config := common.Analyzer{
+		Client:    &kubernetes.Client{Client: client},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	results, err := (ResourceClaimAnalyzer{}).Analyze(config)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, "default/workload-devices", results[0].Name)
+}
+
 func TestResourceClaimAnalyzerChecksFirstAvailableSubRequests(t *testing.T) {
 	tests := []struct {
 		name           string
-		requests       []resourcev1beta1.DeviceRequest
+		requests       []resourcev1.DeviceRequest
 		expectedErrors []string
 	}{
 		{
 			name: "all subrequest device classes exist",
-			requests: []resourcev1beta1.DeviceRequest{
+			requests: []resourcev1.DeviceRequest{
 				{
 					Name: "accelerator",
-					FirstAvailable: []resourcev1beta1.DeviceSubRequest{
+					FirstAvailable: []resourcev1.DeviceSubRequest{
 						{Name: "large", DeviceClassName: "gpu"},
 						{Name: "small", DeviceClassName: "gpu"},
 					},
@@ -94,10 +132,10 @@ func TestResourceClaimAnalyzerChecksFirstAvailableSubRequests(t *testing.T) {
 		},
 		{
 			name: "subrequest references missing device class",
-			requests: []resourcev1beta1.DeviceRequest{
+			requests: []resourcev1.DeviceRequest{
 				{
 					Name: "accelerator",
-					FirstAvailable: []resourcev1beta1.DeviceSubRequest{
+					FirstAvailable: []resourcev1.DeviceSubRequest{
 						{Name: "large", DeviceClassName: "gpu"},
 						{Name: "small", DeviceClassName: "missing-class"},
 					},
@@ -109,11 +147,11 @@ func TestResourceClaimAnalyzerChecksFirstAvailableSubRequests(t *testing.T) {
 		},
 		{
 			name: "missing device class reported once across requests and subrequests",
-			requests: []resourcev1beta1.DeviceRequest{
-				{Name: "network", DeviceClassName: "missing-class"},
+			requests: []resourcev1.DeviceRequest{
+				{Name: "network", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "missing-class"}},
 				{
 					Name: "accelerator",
-					FirstAvailable: []resourcev1beta1.DeviceSubRequest{
+					FirstAvailable: []resourcev1.DeviceSubRequest{
 						{Name: "large", DeviceClassName: "missing-class"},
 						{Name: "small", DeviceClassName: "other-missing-class"},
 					},
@@ -131,16 +169,16 @@ func TestResourceClaimAnalyzerChecksFirstAvailableSubRequests(t *testing.T) {
 			config := common.Analyzer{
 				Client: &kubernetes.Client{
 					Client: fake.NewSimpleClientset(
-						&resourcev1beta1.DeviceClass{
+						&resourcev1.DeviceClass{
 							ObjectMeta: metav1.ObjectMeta{Name: "gpu"},
 						},
-						&resourcev1beta1.ResourceClaim{
+						&resourcev1.ResourceClaim{
 							ObjectMeta: metav1.ObjectMeta{
 								Name:      "workload-devices",
 								Namespace: "default",
 							},
-							Spec: resourcev1beta1.ResourceClaimSpec{
-								Devices: resourcev1beta1.DeviceClaim{
+							Spec: resourcev1.ResourceClaimSpec{
+								Devices: resourcev1.DeviceClaim{
 									Requests: tt.requests,
 								},
 							},
@@ -172,36 +210,36 @@ func TestResourceClaimAnalyzerAppliesClaimSelectorOnly(t *testing.T) {
 	config := common.Analyzer{
 		Client: &kubernetes.Client{
 			Client: fake.NewSimpleClientset(
-				&resourcev1beta1.DeviceClass{
+				&resourcev1.DeviceClass{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:   "gpu",
 						Labels: map[string]string{"tier": "platform"},
 					},
 				},
-				&resourcev1beta1.ResourceClaim{
+				&resourcev1.ResourceClaim{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "selected-claim",
 						Namespace: "default",
 						Labels:    map[string]string{"app": "selected"},
 					},
-					Spec: resourcev1beta1.ResourceClaimSpec{
-						Devices: resourcev1beta1.DeviceClaim{
-							Requests: []resourcev1beta1.DeviceRequest{
-								{Name: "accelerator", DeviceClassName: "gpu"},
+					Spec: resourcev1.ResourceClaimSpec{
+						Devices: resourcev1.DeviceClaim{
+							Requests: []resourcev1.DeviceRequest{
+								{Name: "accelerator", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu"}},
 							},
 						},
 					},
 				},
-				&resourcev1beta1.ResourceClaim{
+				&resourcev1.ResourceClaim{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "unselected-claim",
 						Namespace: "default",
 						Labels:    map[string]string{"app": "other"},
 					},
-					Spec: resourcev1beta1.ResourceClaimSpec{
-						Devices: resourcev1beta1.DeviceClaim{
-							Requests: []resourcev1beta1.DeviceRequest{
-								{Name: "accelerator", DeviceClassName: "missing-class"},
+					Spec: resourcev1.ResourceClaimSpec{
+						Devices: resourcev1.DeviceClaim{
+							Requests: []resourcev1.DeviceRequest{
+								{Name: "accelerator", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "missing-class"}},
 							},
 						},
 					},
@@ -219,17 +257,17 @@ func TestResourceClaimAnalyzerAppliesClaimSelectorOnly(t *testing.T) {
 }
 
 func TestResourceClaimAnalyzerAppliesResourceNameToClaimsOnly(t *testing.T) {
-	claims := []resourcev1beta1.ResourceClaim{
+	claims := []resourcev1.ResourceClaim{
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "selected-claim",
 				Namespace: "default",
 				Labels:    map[string]string{"app": "selected"},
 			},
-			Spec: resourcev1beta1.ResourceClaimSpec{
-				Devices: resourcev1beta1.DeviceClaim{
-					Requests: []resourcev1beta1.DeviceRequest{
-						{Name: "accelerator", DeviceClassName: "gpu"},
+			Spec: resourcev1.ResourceClaimSpec{
+				Devices: resourcev1.DeviceClaim{
+					Requests: []resourcev1.DeviceRequest{
+						{Name: "accelerator", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu"}},
 					},
 				},
 			},
@@ -240,16 +278,16 @@ func TestResourceClaimAnalyzerAppliesResourceNameToClaimsOnly(t *testing.T) {
 				Namespace: "default",
 				Labels:    map[string]string{"app": "selected"},
 			},
-			Spec: resourcev1beta1.ResourceClaimSpec{
-				Devices: resourcev1beta1.DeviceClaim{
-					Requests: []resourcev1beta1.DeviceRequest{
-						{Name: "accelerator", DeviceClassName: "missing-class"},
+			Spec: resourcev1.ResourceClaimSpec{
+				Devices: resourcev1.DeviceClaim{
+					Requests: []resourcev1.DeviceRequest{
+						{Name: "accelerator", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "missing-class"}},
 					},
 				},
 			},
 		},
 	}
-	client := fake.NewSimpleClientset(&resourcev1beta1.DeviceClass{
+	client := fake.NewSimpleClientset(&resourcev1.DeviceClass{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   "gpu",
 			Labels: map[string]string{"tier": "platform"},
@@ -262,7 +300,7 @@ func TestResourceClaimAnalyzerAppliesResourceNameToClaimsOnly(t *testing.T) {
 			return false, nil, nil
 		}
 		fieldSelector := listAction.GetListRestrictions().Fields
-		out := &resourcev1beta1.ResourceClaimList{}
+		out := &resourcev1.ResourceClaimList{}
 		for _, claim := range claims {
 			if fieldSelector == nil || fieldSelector.Matches(fields.Set{"metadata.name": claim.Name}) {
 				out.Items = append(out.Items, claim)
