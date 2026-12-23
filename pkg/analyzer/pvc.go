@@ -47,17 +47,19 @@ func (PvcAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 
 			// parse the event log and append details. While a claim is pending, the
 			// PV controller keeps sending ExternalProvisioning events, so the
-			// failure is often not the latest event of the claim.
+			// failure is often not the latest event of the claim. When a newer
+			// WaitForFirstConsumer follows the failure, the claim only waits for
+			// its first pod.
 			evt, err := util.FetchLatestEvent(a.Context, a.Client, appsv1.ObjectReference{
 				Kind:      kind,
 				Namespace: pvc.Namespace,
 				Name:      pvc.Name,
 				UID:       pvc.UID,
-			}, "ProvisioningFailed", "FailedBinding")
+			}, "ProvisioningFailed", "FailedBinding", "WaitForFirstConsumer")
 			if err != nil || evt == nil {
 				continue
 			}
-			if evt.Message != "" {
+			if evt.Reason != "WaitForFirstConsumer" && evt.Message != "" {
 				failures = append(failures, common.Failure{
 					Text:      evt.Message,
 					Sensitive: []common.Sensitive{},
