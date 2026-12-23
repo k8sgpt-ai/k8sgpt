@@ -74,6 +74,17 @@ func (PodAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					})
 				}
 			}
+
+			if hasContainerStarting(pod.Status.InitContainerStatuses) || hasContainerStarting(pod.Status.ContainerStatuses) {
+				// A Scheduled event with subsecond precision can sort after a FailedMount in the same second.
+				evt, err := util.FetchLatestWarningEvent(a.Context, a.Client, podReference)
+				if err == nil && evt != nil && isEvtErrorReason(evt.Reason) && evt.Message != "" {
+					failures = append(failures, common.Failure{
+						Text:      evt.Message,
+						Sensitive: []common.Sensitive{},
+					})
+				}
+			}
 		}
 
 		// Check for evicted pods
@@ -128,20 +139,7 @@ func analyzeContainerStatusFailures(a common.Analyzer, statuses []v1.ContainerSt
 	// Check through container status to check for crashes or unready
 	for _, containerStatus := range statuses {
 		if containerStatus.State.Waiting != nil {
-			if containerStatus.State.Waiting.Reason == "ContainerCreating" && statusPhase == "Pending" {
-				// This represents a container that is still being created or blocked due to conditions such as OOMKilled
-				// parse the event log and append details
-				evt, err := util.FetchLatestEvent(a.Context, a.Client, pod)
-				if err != nil || evt == nil {
-					continue
-				}
-				if isEvtErrorReason(evt.Reason) && evt.Message != "" {
-					failures = append(failures, common.Failure{
-						Text:      evt.Message,
-						Sensitive: []common.Sensitive{},
-					})
-				}
-			} else if containerStatus.State.Waiting.Reason == "CrashLoopBackOff" && containerStatus.LastTerminationState.Terminated != nil {
+			if containerStatus.State.Waiting.Reason == "CrashLoopBackOff" && containerStatus.LastTerminationState.Terminated != nil {
 				// This represents container that is in CrashLoopBackOff state due to conditions such as OOMKilled
 				text := fmt.Sprintf("the last termination reason is %s container=%s pod=%s", containerStatus.LastTerminationState.Terminated.Reason, containerStatus.Name, pod.Name)
 				if msg := probeKillMessage(a, pod, containerStatus); msg != "" {
@@ -247,6 +245,16 @@ func isErrorReason(reason string) bool {
 
 	for _, r := range failureReasons {
 		if r == reason {
+			return true
+		}
+	}
+	return false
+}
+
+func hasContainerStarting(statuses []v1.ContainerStatus) bool {
+	for _, containerStatus := range statuses {
+		if containerStatus.State.Waiting != nil &&
+			(containerStatus.State.Waiting.Reason == "ContainerCreating" || containerStatus.State.Waiting.Reason == "PodInitializing") {
 			return true
 		}
 	}
