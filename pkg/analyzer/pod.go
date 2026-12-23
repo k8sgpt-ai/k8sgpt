@@ -76,7 +76,8 @@ func (PodAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			}
 
 			if hasContainerStarting(pod.Status.InitContainerStatuses) || hasContainerStarting(pod.Status.ContainerStatuses) {
-				evt, err := util.FetchLatestEvent(a.Context, a.Client, podReference)
+				// A Scheduled event with subsecond precision can sort after a FailedMount in the same second.
+				evt, err := util.FetchLatestWarningEvent(a.Context, a.Client, podReference)
 				if err == nil && evt != nil && isEvtErrorReason(evt.Reason) && evt.Message != "" {
 					failures = append(failures, common.Failure{
 						Text:      evt.Message,
