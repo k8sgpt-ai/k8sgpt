@@ -223,6 +223,23 @@ func (p *AIProvider) GetCustomHeaders() []http.Header {
 	return p.CustomHeaders
 }
 
+// DefaultModel returns the model that `k8sgpt auth add` saves for a backend if
+// --model is not set. It is empty if the user has to choose one.
+func DefaultModel(backend string) string {
+	switch backend {
+	case openAIClientName, azureAIClientName, localAIClientName, amazonsagemakerAIClientName,
+		CustomRestClientName, liteLLMClientName, gpt2gigaClientName, noopAIClientName:
+		return "gpt-4o"
+	case anthropicClientName:
+		return anthropicDefaultModel
+	case googleVertexAIClientName:
+		return VERTEXAI_MODELS[0]
+	case ollamaClientName:
+		return defaultModel
+	}
+	return ""
+}
+
 var passwordlessProviders = []string{"localai", "ollama", "amazonsagemaker", "amazonbedrock", "amazonbedrockconverse", "googlevertexai", "oci", "customrest", "bedrockmantle", "litellm", "gpt2giga"}
 
 func NeedPassword(backend string) bool {
