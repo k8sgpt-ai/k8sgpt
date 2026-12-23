@@ -1,10 +1,13 @@
 package ai
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/ai/bedrock_support"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Test models for unit testing
@@ -312,4 +315,47 @@ func TestValidateInferenceProfileArn(t *testing.T) {
 			assert.Equal(t, tt.valid, result, "validateInferenceProfileArn() result should match expected")
 		})
 	}
+}
+
+func TestGetRegionOrDefault(t *testing.T) {
+	tests := []struct {
+		name   string
+		env    string
+		region string
+		want   string
+	}{
+		{name: "configured region is used", region: "eu-west-1", want: "eu-west-1"},
+		{name: "AWS_DEFAULT_REGION wins over the configured region", env: "eu-west-3", region: "us-east-1", want: "eu-west-3"},
+		{name: "default without any region", want: BEDROCK_DEFAULT_REGION},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AWS_DEFAULT_REGION", tt.env)
+			assert.Equal(t, tt.want, GetRegionOrDefault(tt.region))
+		})
+	}
+}
+
+// The ARN of an inference profile contains its region. Neither the configured
+// region nor AWS_DEFAULT_REGION replaces it.
+func TestInferenceProfileKeepsRegionOfARN(t *testing.T) {
+	var authorization string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"models":[{"modelArn":"arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"}]}`))
+	}))
+	defer server.Close()
+	t.Setenv("AWS_ENDPOINT_URL_BEDROCK", server.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_DEFAULT_REGION", "eu-west-3")
+
+	err := NewAmazonBedRockClient(nil).Configure(&AIProvider{
+		Model:          "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/my-profile",
+		ProviderRegion: "us-west-2",
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, authorization, "/eu-west-1/bedrock/")
 }
