@@ -22,6 +22,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -41,6 +42,7 @@ func TestReplicaSetAnalyzer(t *testing.T) {
 							{
 								// Should contribute to failures.
 								Type:    appsv1.ReplicaSetReplicaFailure,
+								Status:  corev1.ConditionTrue,
 								Reason:  "FailedCreate",
 								Message: "failed to create test replica set 1",
 							},
@@ -64,7 +66,8 @@ func TestReplicaSetAnalyzer(t *testing.T) {
 						Replicas: 0,
 						Conditions: []appsv1.ReplicaSetCondition{
 							{
-								Type: appsv1.ReplicaSetReplicaFailure,
+								Type:   appsv1.ReplicaSetReplicaFailure,
+								Status: corev1.ConditionTrue,
 								// Should not be included in the failures.
 								Reason: "RandomError",
 							},
@@ -82,17 +85,20 @@ func TestReplicaSetAnalyzer(t *testing.T) {
 							{
 								// Should contribute to failures.
 								Type:    appsv1.ReplicaSetReplicaFailure,
+								Status:  corev1.ConditionTrue,
 								Reason:  "FailedCreate",
 								Message: "failed to create test replica set 4 condition 1",
 							},
 							{
 								// Should not contribute to failures.
 								Type:   appsv1.ReplicaSetReplicaFailure,
+								Status: corev1.ConditionTrue,
 								Reason: "Unknown",
 							},
 							{
 								// Should not contribute to failures.
 								Type:    appsv1.ReplicaSetReplicaFailure,
+								Status:  corev1.ConditionTrue,
 								Reason:  "FailedCreate",
 								Message: "failed to create test replica set 4 condition 3",
 							},
@@ -163,6 +169,7 @@ func TestReplicaSetAnalyzerLabelSelectorFiltering(t *testing.T) {
 							{
 								// Should contribute to failures.
 								Type:    appsv1.ReplicaSetReplicaFailure,
+								Status:  corev1.ConditionTrue,
 								Reason:  "FailedCreate",
 								Message: "failed to create test replica set 1",
 							},
@@ -180,6 +187,7 @@ func TestReplicaSetAnalyzerLabelSelectorFiltering(t *testing.T) {
 							{
 								// Should contribute to failures.
 								Type:    appsv1.ReplicaSetReplicaFailure,
+								Status:  corev1.ConditionTrue,
 								Reason:  "FailedCreate",
 								Message: "failed to create test replica set 1",
 							},
@@ -221,6 +229,7 @@ func TestReplicaSetAnalyzerReplicaFailureWithExistingReplicas(t *testing.T) {
 						Conditions: []appsv1.ReplicaSetCondition{
 							{
 								Type:    appsv1.ReplicaSetReplicaFailure,
+								Status:  corev1.ConditionTrue,
 								Reason:  "FailedCreate",
 								Message: "quota exceeded",
 							},
@@ -253,4 +262,38 @@ func TestReplicaSetAnalyzerReplicaFailureWithExistingReplicas(t *testing.T) {
 	require.Equal(t, "default/replicaset-failed-scale-up", results[0].Name)
 	require.Equal(t, 1, len(results[0].Error))
 	require.Equal(t, "quota exceeded", results[0].Error[0].Text)
+}
+
+func TestReplicaSetAnalyzerFailedDelete(t *testing.T) {
+	desired := int32(2)
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default"},
+		Spec:       appsv1.ReplicaSetSpec{Replicas: &desired},
+		Status: appsv1.ReplicaSetStatus{
+			Replicas: 3,
+			Conditions: []appsv1.ReplicaSetCondition{{
+				Type:    appsv1.ReplicaSetReplicaFailure,
+				Status:  corev1.ConditionTrue,
+				Reason:  "FailedDelete",
+				Message: "failed to delete pod worker-abc",
+			}},
+		},
+	}
+	scalingDown := rs.DeepCopy()
+	scalingDown.Name = "scaling-down"
+	scalingDown.Status.Conditions = nil
+	resolved := rs.DeepCopy()
+	resolved.Name = "resolved"
+	resolved.Status.Conditions[0].Status = corev1.ConditionFalse
+
+	results, err := (ReplicaSetAnalyzer{}).Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(rs, scalingDown, resolved)},
+		Context:   context.Background(),
+		Namespace: "default",
+	})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, "default/worker", results[0].Name)
+	require.Len(t, results[0].Error, 1)
+	require.Equal(t, "failed to delete pod worker-abc", results[0].Error[0].Text)
 }

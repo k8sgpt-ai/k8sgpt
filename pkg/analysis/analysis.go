@@ -305,6 +305,7 @@ func (a *Analysis) RunCustomAnalysis() {
 		semaphore <- struct{}{}
 		go func(analyzer custom.CustomAnalyzer, wg *sync.WaitGroup, semaphore chan struct{}) {
 			defer wg.Done()
+			defer func() { <-semaphore }()
 			canClient, err := custom.NewClient(cAnalyzer.Connection)
 			if err != nil {
 				mutex.Lock()
@@ -342,7 +343,6 @@ func (a *Analysis) RunCustomAnalysis() {
 				if verbose {
 					fmt.Fprintf(os.Stderr, "Debug: %s completed with no findings.\n", cAnalyzer.Name)
 				}
-				<-semaphore
 				return
 			}
 			if result.Kind == "" {
@@ -366,7 +366,6 @@ func (a *Analysis) RunCustomAnalysis() {
 					fmt.Fprintf(os.Stderr, "Debug: %s completed without errors.\n", cAnalyzer.Name)
 				}
 			}
-			<-semaphore
 		}(cAnalyzer, &wg, semaphore)
 	}
 	wg.Wait()

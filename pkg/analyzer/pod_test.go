@@ -543,6 +543,47 @@ func TestPodAnalyzer(t *testing.T) {
 	}
 }
 
+func TestPodAnalyzerFailedMountInSameSecondAsScheduled(t *testing.T) {
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "pod-uid"},
+		Status: v1.PodStatus{
+			Phase: v1.PodPending,
+			ContainerStatuses: []v1.ContainerStatus{{
+				Name:  "app",
+				State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+			}},
+		},
+	}
+	ref := v1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID}
+	// On K3s the scheduler recorded microseconds, but kubelet only recorded whole seconds.
+	at := time.Date(2026, 12, 19, 10, 1, 28, 0, time.UTC)
+	scheduled := &v1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "scheduled", Namespace: pod.Namespace},
+		InvolvedObject: ref,
+		Type:           v1.EventTypeNormal,
+		Reason:         "Scheduled",
+		EventTime:      metav1.NewMicroTime(at.Add(345662 * time.Microsecond)),
+	}
+	mount := &v1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "mount", Namespace: pod.Namespace},
+		InvolvedObject: ref,
+		Type:           v1.EventTypeWarning,
+		Reason:         "FailedMount",
+		Message:        `MountVolume.SetUp failed for volume "cfg" : configmap "app-config" not found`,
+		LastTimestamp:  metav1.NewTime(at),
+	}
+
+	results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(pod, scheduled, mount)},
+		Context:   t.Context(),
+		Namespace: pod.Namespace,
+	})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Error, 1)
+	require.Equal(t, mount.Message, results[0].Error[0].Text)
+}
+
 func TestPodAnalyzerProbeKills(t *testing.T) {
 	probeEvent := func(name, container, message string, at time.Time) *v1.Event {
 		return &v1.Event{
