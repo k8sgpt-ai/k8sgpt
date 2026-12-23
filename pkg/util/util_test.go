@@ -93,6 +93,41 @@ func TestFetchLatestEventScopesToObjectIdentity(t *testing.T) {
 	)
 }
 
+func TestFetchLatestWarningEvent(t *testing.T) {
+	pod := v1.ObjectReference{Kind: "Pod", Namespace: "default", Name: "web", UID: "current"}
+	event := func(name, eventType string, second int64) *v1.Event {
+		return &v1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: name, Namespace: pod.Namespace},
+			InvolvedObject: pod,
+			Type:           eventType,
+			LastTimestamp:  metav1.NewTime(time.Unix(second, 0)),
+		}
+	}
+	normal := event("scheduled", v1.EventTypeNormal, 3)
+	stale := event("stale", v1.EventTypeWarning, 4)
+	stale.InvolvedObject.UID = "previous"
+	client := &kubernetes.Client{Client: fake.NewSimpleClientset(
+		event("warning-1", v1.EventTypeWarning, 1),
+		event("warning-2", v1.EventTypeWarning, 2),
+		normal, stale,
+	)}
+
+	warning, err := FetchLatestWarningEvent(t.Context(), client, pod)
+	require.NoError(t, err)
+	require.NotNil(t, warning)
+	require.Equal(t, "warning-2", warning.Name)
+
+	latest, err := FetchLatestEvent(t.Context(), client, pod)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	require.Equal(t, "scheduled", latest.Name)
+
+	client = &kubernetes.Client{Client: fake.NewSimpleClientset(normal, stale)}
+	warning, err = FetchLatestWarningEvent(t.Context(), client, pod)
+	require.NoError(t, err)
+	require.Nil(t, warning)
+}
+
 func TestFetchLatestEventUsesEventTimeAndSeries(t *testing.T) {
 	pod := v1.ObjectReference{Kind: "Pod", Namespace: "default", Name: "web"}
 	legacy := &v1.Event{
