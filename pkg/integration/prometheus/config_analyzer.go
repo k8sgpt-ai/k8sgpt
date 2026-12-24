@@ -27,9 +27,13 @@ const (
 	configReloaderConfigFlag    = "--config-file="
 )
 
-var prometheusPodLabels = map[string]string{
-	"app":                    "prometheus",
-	"app.kubernetes.io/name": "prometheus",
+// prometheusPodLabels are the label selectors used to find Prometheus pods.
+// Prometheus Operator labels PrometheusAgent pods
+// app.kubernetes.io/name=prometheus-agent.
+var prometheusPodLabels = []map[string]string{
+	{"app": "prometheus"},
+	{"app.kubernetes.io/name": "prometheus"},
+	{"app.kubernetes.io/name": "prometheus-agent"},
 }
 
 type ConfigAnalyzer struct {
@@ -122,16 +126,19 @@ func findPrometheusPodConfigs(ctx context.Context, client kubernetes.Interface, 
 	var configCache = make(map[string]bool)
 
 	for _, pod := range pods {
-		// Extract volume of Prometheus config.
+		// Extract volume of Prometheus config. A pod matched by label that has no Prometheus config flag or config
+		// volume (for example a node-exporter labeled app=prometheus by older
+		// Helm charts) is not a Prometheus server; skip it instead of failing
+		// the analysis of every other pod.
 		volume, key, err := findPrometheusConfigVolumeAndKey(ctx, client, &pod)
 		if err != nil {
-			return nil, err
+			continue
 		}
 
 		// See if we processed it already; if so, don't process again.
 		ck, err := configKey(pod.Namespace, volume)
 		if err != nil {
-			return nil, err
+			continue
 		}
 		_, ok := configCache[ck]
 		if ok {
@@ -155,10 +162,8 @@ func findPrometheusPodConfigs(ctx context.Context, client kubernetes.Interface, 
 
 func findPrometheusPods(ctx context.Context, client kubernetes.Interface, namespace string) ([]corev1.Pod, error) {
 	var proms []corev1.Pod
-	for k, v := range prometheusPodLabels {
-		pods, err := util.GetPodListByLabels(client, namespace, map[string]string{
-			k: v,
-		})
+	for _, labels := range prometheusPodLabels {
+		pods, err := util.GetPodListByLabels(client, namespace, labels)
 		if err != nil {
 			return nil, err
 		}
