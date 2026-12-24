@@ -338,24 +338,10 @@ func (k *Keda) isDeployed() bool {
 	kubeconfig := viper.GetString("kubeconfig")
 	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
 	if err != nil {
-		// TODO: better error handling
 		color.Red("Error initialising kubernetes client: %v", err)
-		os.Exit(1)
+		return false
 	}
-	groups, _, err := client.Client.Discovery().ServerGroupsAndResources()
-	if err != nil {
-		// TODO: better error handling
-		color.Red("Error initialising discovery client: %v", err)
-		os.Exit(1)
-	}
-
-	for _, group := range groups {
-		if group.Name == "keda.sh" {
-			return true
-		}
-	}
-
-	return false
+	return kubernetes.HasAPIGroup(client.Client.Discovery(), "keda.sh")
 }
 
 func (k *Keda) IsActivate() bool {
