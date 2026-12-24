@@ -62,6 +62,25 @@ func (PvcAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				})
 			}
 		}
+
+		// A bound claim turns Lost when its PersistentVolume is deleted or bound
+		// to another claim. Report it from the phase alone, since events expire
+		// while the claim stays Lost.
+		if pvc.Status.Phase == appsv1.ClaimLost {
+			failures = append(failures, common.Failure{
+				Text: fmt.Sprintf("PersistentVolumeClaim %s is in Lost state: its PersistentVolume %s no longer exists or is bound to another claim", pvc.Name, pvc.Spec.VolumeName),
+				Sensitive: []common.Sensitive{
+					{
+						Unmasked: pvc.Name,
+						Masked:   util.MaskString(pvc.Name),
+					},
+					{
+						Unmasked: pvc.Spec.VolumeName,
+						Masked:   util.MaskString(pvc.Spec.VolumeName),
+					},
+				},
+			})
+		}
 		if len(failures) > 0 {
 			preAnalysis[fmt.Sprintf("%s/%s", pvc.Namespace, pvc.Name)] = common.PreAnalysis{
 				PersistentVolumeClaim: pvc,

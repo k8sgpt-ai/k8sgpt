@@ -64,6 +64,9 @@ func (LogAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				<-semaphore // Release the Worker slot
 				wg.Done()   // Notify waitgroup this pod is finished
 			}()
+			// The error gauge has one series per pod, so it is set once with the
+			// failures of all its containers. A clean pod is set to 0.
+			podFailures := 0
 			for _, c := range pod.Spec.Containers {
 				var failures []common.Failure
 				failures = append(failures, analyzeLogs(a, pod, c.Name, false, true)...)
@@ -79,9 +82,9 @@ func (LogAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					}
 					mutex.Unlock()
 				}
-				AnalyzerErrorsMetric.WithLabelValues(kind, pod.Name, pod.Namespace).Set(float64(len(failures)))
+				podFailures += len(failures)
 			}
-
+			AnalyzerErrorsMetric.WithLabelValues(kind, pod.Name, pod.Namespace).Set(float64(podFailures))
 		}(pod)
 	}
 	wg.Wait()
