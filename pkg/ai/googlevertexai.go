@@ -17,9 +17,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"cloud.google.com/go/vertexai/genai"
 	"github.com/fatih/color"
+	"google.golang.org/api/option"
 )
 
 const googleVertexAIClientName = "googlevertexai"
@@ -35,29 +37,73 @@ type GoogleVertexAIClient struct {
 }
 
 // Vertex AI Gemini supported Regions
-// https://cloud.google.com/vertex-ai/docs/generative-ai/model-reference/gemini
-const VERTEXAI_DEFAULT_REGION = "us-central1" // default use us-east-1 region
+// https://docs.cloud.google.com/gemini/platform/resources/locations
+const VERTEXAI_DEFAULT_REGION = "us-central1"
 
 const (
 	US_Central_1             = "us-central1"
+	VertexAIUSEast1          = "us-east1"
+	US_East_4                = "us-east4"
+	US_East_5                = "us-east5"
+	US_South_1               = "us-south1"
+	US_West_1                = "us-west1"
 	US_West_4                = "us-west4"
 	North_America_Northeast1 = "northamerica-northeast1"
-	US_East_4                = "us-east4"
-	US_West_1                = "us-west1"
-	Asia_Northeast_3         = "asia-northeast3"
-	Asia_Southeast_1         = "asia-southeast1"
+	South_America_East_1     = "southamerica-east1"
+	Europe_Central_2         = "europe-central2"
+	Europe_North_1           = "europe-north1"
+	Europe_Southwest_1       = "europe-southwest1"
+	Europe_West_1            = "europe-west1"
+	Europe_West_2            = "europe-west2"
+	Europe_West_3            = "europe-west3"
+	Europe_West_4            = "europe-west4"
+	Europe_West_6            = "europe-west6"
+	Europe_West_8            = "europe-west8"
+	Europe_West_9            = "europe-west9"
+	Asia_East_1              = "asia-east1"
+	Asia_East_2              = "asia-east2"
 	Asia_Northeast_1         = "asia-northeast1"
+	Asia_Northeast_3         = "asia-northeast3"
+	Asia_South_1             = "asia-south1"
+	Asia_Southeast_1         = "asia-southeast1"
+	Australia_Southeast_1    = "australia-southeast1"
+
+	// Locations that are not a single region.
+	VertexAIGlobal        = "global"
+	VertexAIMultiRegionUS = "us"
+	VertexAIMultiRegionEU = "eu"
 )
 
 var VERTEXAI_SUPPORTED_REGION = []string{
 	US_Central_1,
+	VertexAIUSEast1,
+	US_East_4,
+	US_East_5,
+	US_South_1,
+	US_West_1,
 	US_West_4,
 	North_America_Northeast1,
-	US_East_4,
-	US_West_1,
-	Asia_Northeast_3,
-	Asia_Southeast_1,
+	South_America_East_1,
+	Europe_Central_2,
+	Europe_North_1,
+	Europe_Southwest_1,
+	Europe_West_1,
+	Europe_West_2,
+	Europe_West_3,
+	Europe_West_4,
+	Europe_West_6,
+	Europe_West_8,
+	Europe_West_9,
+	Asia_East_1,
+	Asia_East_2,
 	Asia_Northeast_1,
+	Asia_Northeast_3,
+	Asia_South_1,
+	Asia_Southeast_1,
+	Australia_Southeast_1,
+	VertexAIGlobal,
+	VertexAIMultiRegionUS,
+	VertexAIMultiRegionEU,
 }
 
 const (
@@ -112,14 +158,40 @@ func GetVertexAIRegionOrDefault(region string) string {
 	return VERTEXAI_DEFAULT_REGION
 }
 
+// vertexAIClientOptions overrides the endpoint for the locations that are not a
+// single region. The SDK always builds "<location>-aiplatform.googleapis.com",
+// which is only correct for regions.
+func vertexAIClientOptions(region string) []option.ClientOption {
+	if endpoint := vertexAIEndpoint(region); endpoint != "" {
+		return []option.ClientOption{option.WithEndpoint(endpoint)}
+	}
+	return nil
+}
+
+func vertexAIEndpoint(region string) string {
+	switch region {
+	case VertexAIGlobal:
+		return "aiplatform.googleapis.com:443"
+	case VertexAIMultiRegionUS, VertexAIMultiRegionEU:
+		return fmt.Sprintf("aiplatform.%s.rep.googleapis.com:443", region)
+	default:
+		return ""
+	}
+}
+
 func (g *GoogleVertexAIClient) Configure(config IAIConfig) error {
 	ctx := context.Background()
 
 	// Currently you can access VertexAI either by being authenticated via OAuth or Bearer token so we need to consider both
 	projectId := config.GetProviderId()
-	region := GetVertexAIRegionOrDefault(config.GetProviderRegion())
+	configuredRegion := config.GetProviderRegion()
+	region := GetVertexAIRegionOrDefault(configuredRegion)
+	if configuredRegion != "" && region != configuredRegion {
+		// stderr, because stdout carries the json report and the MCP stdio protocol
+		fmt.Fprintf(os.Stderr, "Warning: Vertex AI region %q is not supported, using %q instead.\n", configuredRegion, region)
+	}
 
-	client, err := genai.NewClient(ctx, projectId, region)
+	client, err := genai.NewClient(ctx, projectId, region, vertexAIClientOptions(region)...)
 	if err != nil {
 		return fmt.Errorf("creating genai Google SDK client: %w", err)
 	}

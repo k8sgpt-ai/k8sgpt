@@ -49,6 +49,9 @@ func TestGetVertexAIRegionOrDefault(t *testing.T) {
 		want   string
 	}{
 		{"supported region is preserved", US_West_4, "us-west4"},
+		{"european region is preserved", "europe-west4", "europe-west4"},
+		{"eu multi-region is preserved", "eu", "eu"},
+		{"global is preserved", "global", "global"},
 		{"unknown region falls back to default", "moon-base-1", VERTEXAI_DEFAULT_REGION},
 		{"empty region falls back to default", "", VERTEXAI_DEFAULT_REGION},
 	}
@@ -56,6 +59,26 @@ func TestGetVertexAIRegionOrDefault(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, GetVertexAIRegionOrDefault(tt.region))
+		})
+	}
+}
+
+func TestVertexAIEndpoint(t *testing.T) {
+	tests := []struct {
+		region string
+		want   string
+	}{
+		{"global", "aiplatform.googleapis.com:443"},
+		{"us", "aiplatform.us.rep.googleapis.com:443"},
+		{"eu", "aiplatform.eu.rep.googleapis.com:443"},
+		// single regions keep the endpoint the SDK builds
+		{"us-central1", ""},
+		{"europe-west4", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.region, func(t *testing.T) {
+			assert.Equal(t, tt.want, vertexAIEndpoint(tt.region))
 		})
 	}
 }
