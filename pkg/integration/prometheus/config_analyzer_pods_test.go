@@ -183,3 +183,18 @@ func TestFindPrometheusPodConfigsReportsUnreadableServer(t *testing.T) {
 		})
 	}
 }
+
+// When only a non-server pod carries the app=prometheus label and the real server has other labels, the label search
+// finds just the exporter; the server must still be found by the container-name fallback. (reported on #2045)
+func TestFindPrometheusPodConfigsFindsServerWhenOnlyExporterHasLabel(t *testing.T) {
+	server, serverCM := operatorPod("prometheus-server-0", map[string]string{"app.kubernetes.io/component": "server"}, validConfig)
+	exporter := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-exporter", Namespace: podsTestNamespace, Labels: map[string]string{"app": "prometheus"}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "node-exporter"}}},
+	}
+
+	configs, err := findPrometheusPodConfigs(context.Background(), fake.NewSimpleClientset(server, serverCM, exporter), podsTestNamespace)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, "prometheus-server-0", configs[0].pod.Name)
+}
