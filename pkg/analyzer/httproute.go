@@ -290,9 +290,10 @@ func isGatewayParentRef(ref gtwapi.ParentReference) bool {
 }
 
 // httpRouteNamespaceMatchesSelector reports whether namespaceName's labels
-// satisfy selector. A missing namespace or a nil selector does not match:
-// NamespacesFromSelector requires a selector, and there is nothing to match
-// when the namespace cannot be read.
+// satisfy selector. A nil or invalid selector or a confirmed NotFound namespace
+// does not match. Any other lookup error (such as Forbidden under
+// namespace-scoped RBAC or a transient API server error) leaves the namespace
+// labels unreadable, so it returns true to avoid a false-positive mismatch.
 func httpRouteNamespaceMatchesSelector(a common.Analyzer, client ctrl.Client, namespaceName string, selector *metav1.LabelSelector) bool {
 	if selector == nil {
 		return false
@@ -303,7 +304,7 @@ func httpRouteNamespaceMatchesSelector(a common.Analyzer, client ctrl.Client, na
 	}
 	ns := &corev1.Namespace{}
 	if err := client.Get(a.Context, ctrl.ObjectKey{Name: namespaceName}, ns); err != nil {
-		return false
+		return !errors.IsNotFound(err)
 	}
 	return sel.Matches(labels.Set(ns.Labels))
 }

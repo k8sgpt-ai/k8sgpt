@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -282,6 +283,78 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 					require.Equal(t, expectation, results[i].Name)
 				}
 			}
+		})
+	}
+}
+
+func TestPvcAnalyzerLatestRelevantEvent(t *testing.T) {
+	pvc := &appsv1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "default", UID: "pvc-uid"},
+		Status:     appsv1.PersistentVolumeClaimStatus{Phase: appsv1.ClaimPending},
+	}
+	event := func(eventType, reason, message string, second int64) *appsv1.Event {
+		return &appsv1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: message, Namespace: pvc.Namespace},
+			InvolvedObject: appsv1.ObjectReference{
+				Kind: "PersistentVolumeClaim", Namespace: pvc.Namespace, Name: pvc.Name, UID: pvc.UID,
+			},
+			Type:          eventType,
+			Reason:        reason,
+			Message:       message,
+			LastTimestamp: metav1.Unix(second, 0),
+		}
+	}
+
+	tests := []struct {
+		name   string
+		events []runtime.Object
+		want   []string
+	}{
+		{
+			name: "failure behind newer normal events",
+			events: []runtime.Object{
+				event(appsv1.EventTypeWarning, "ProvisioningFailed", "first-failure", 1),
+				event(appsv1.EventTypeWarning, "ProvisioningFailed", "second-failure", 2),
+				event(appsv1.EventTypeNormal, "Provisioning", "provisioning", 3),
+				event(appsv1.EventTypeNormal, "ExternalProvisioning", "waiting", 4),
+			},
+			want: []string{"second-failure"},
+		},
+		{
+			name: "resolved failure, now waiting for the first pod",
+			events: []runtime.Object{
+				event(appsv1.EventTypeWarning, "ProvisioningFailed", "storage-class-not-found", 1),
+				event(appsv1.EventTypeNormal, "WaitForFirstConsumer", "waiting-for-first-consumer", 2),
+			},
+		},
+		{
+			name: "failure after waiting for the first pod",
+			events: []runtime.Object{
+				event(appsv1.EventTypeNormal, "WaitForFirstConsumer", "waiting-for-first-consumer", 1),
+				event(appsv1.EventTypeWarning, "ProvisioningFailed", "failure", 2),
+				event(appsv1.EventTypeNormal, "ExternalProvisioning", "waiting", 3),
+			},
+			want: []string{"failure"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := PvcAnalyzer{}.Analyze(common.Analyzer{
+				Client: &kubernetes.Client{
+					Client: fake.NewSimpleClientset(append([]runtime.Object{pvc}, tt.events...)...),
+				},
+				Context:   context.Background(),
+				Namespace: pvc.Namespace,
+			})
+			require.NoError(t, err)
+
+			var got []string
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			require.Equal(t, tt.want, got)
 		})
 	}
 }
