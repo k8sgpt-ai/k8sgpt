@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -54,9 +55,26 @@ type report struct {
 	results []v1alpha2.PolicyReportResult
 }
 
+// Match the report's metadata before grouping findings by the resource in scope.
+func reportListOptions(a common.Analyzer, namespace string) (*ctrl.ListOptions, error) {
+	selector, err := util.LabelStrToSelector(a.LabelSelector)
+	if err != nil {
+		return nil, err
+	}
+	opts := &ctrl.ListOptions{Namespace: namespace, LabelSelector: selector}
+	if a.ResourceName != "" {
+		opts.FieldSelector = fields.OneTermEqualSelector("metadata.name", a.ResourceName)
+	}
+	return opts, nil
+}
+
 func (KyvernoAnalyzer) analyzePolicyReports(a common.Analyzer) ([]common.Result, error) {
+	opts, err := reportListOptions(a, a.Namespace)
+	if err != nil {
+		return nil, err
+	}
 	list := &v1alpha2.PolicyReportList{}
-	if err := a.Client.CtrlClient.List(a.Context, list, &ctrl.ListOptions{Namespace: a.Namespace}); err != nil {
+	if err := a.Client.CtrlClient.List(a.Context, list, opts); err != nil {
 		return nil, err
 	}
 
@@ -64,7 +82,7 @@ func (KyvernoAnalyzer) analyzePolicyReports(a common.Analyzer) ([]common.Result,
 	for _, r := range list.Items {
 		reports = append(reports, report{meta: r.ObjectMeta, scope: r.Scope, results: r.Results})
 	}
-	openReports, err := listOpenReports(a, openReportsListGVK, a.Namespace)
+	openReports, err := listOpenReports(a, openReportsListGVK, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +91,12 @@ func (KyvernoAnalyzer) analyzePolicyReports(a common.Analyzer) ([]common.Result,
 }
 
 func (KyvernoAnalyzer) analyzeClusterPolicyReports(a common.Analyzer) ([]common.Result, error) {
+	opts, err := reportListOptions(a, "")
+	if err != nil {
+		return nil, err
+	}
 	list := &v1alpha2.ClusterPolicyReportList{}
-	if err := a.Client.CtrlClient.List(a.Context, list, &ctrl.ListOptions{}); err != nil {
+	if err := a.Client.CtrlClient.List(a.Context, list, opts); err != nil {
 		return nil, err
 	}
 
@@ -82,7 +104,7 @@ func (KyvernoAnalyzer) analyzeClusterPolicyReports(a common.Analyzer) ([]common.
 	for _, r := range list.Items {
 		reports = append(reports, report{meta: r.ObjectMeta, scope: r.Scope, results: r.Results})
 	}
-	openReports, err := listOpenReports(a, openClusterReportsListGVK, "")
+	openReports, err := listOpenReports(a, openClusterReportsListGVK, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -93,10 +115,10 @@ func (KyvernoAnalyzer) analyzeClusterPolicyReports(a common.Analyzer) ([]common.
 // listOpenReports lists OpenReports of the given list kind. When the
 // openreports.io API group is not served (OpenReports not installed), it
 // returns no reports and no error.
-func listOpenReports(a common.Analyzer, listGVK schema.GroupVersionKind, namespace string) ([]report, error) {
+func listOpenReports(a common.Analyzer, listGVK schema.GroupVersionKind, opts *ctrl.ListOptions) ([]report, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(listGVK)
-	if err := a.Client.CtrlClient.List(a.Context, list, &ctrl.ListOptions{Namespace: namespace}); err != nil {
+	if err := a.Client.CtrlClient.List(a.Context, list, opts); err != nil {
 		if meta.IsNoMatchError(err) {
 			return nil, nil
 		}
