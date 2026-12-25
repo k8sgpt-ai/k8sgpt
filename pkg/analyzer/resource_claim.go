@@ -19,6 +19,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -50,6 +51,10 @@ func (ResourceClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error)
 	// DeviceClass and turn it into a false missing-reference finding.
 	deviceClasses, err := client.DeviceClasses().List(a.Context, metav1.ListOptions{})
 	if err != nil {
+		// Clusters older than 1.34 serve DRA only at a beta version.
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("the cluster does not serve resource.k8s.io/v1, this analyzer needs Kubernetes 1.34 or newer: %w", err)
+		}
 		return nil, err
 	}
 
