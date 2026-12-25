@@ -128,3 +128,58 @@ func TestFindPrometheusPodConfigsSkipsNonServerPods(t *testing.T) {
 	require.Len(t, configs, 1)
 	require.Equal(t, "prometheus-main-0", configs[0].pod.Name)
 }
+
+// A pod whose config path points at a volume that is neither a ConfigMap nor a
+// Secret (here an emptyDir) is skipped as well, instead of failing discovery.
+func TestFindPrometheusPodConfigsSkipsUnsupportedConfigVolume(t *testing.T) {
+	server, serverCM := operatorPod("prometheus-main-0", map[string]string{"app": "prometheus"}, validConfig)
+	other := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "prometheus-scratch", Namespace: podsTestNamespace, Labels: map[string]string{"app": "prometheus"}},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:         prometheusContainerName,
+				Args:         []string{prometheusConfigFlag + "/etc/prometheus/prometheus.yml"},
+				VolumeMounts: []corev1.VolumeMount{{Name: "scratch", MountPath: "/etc/prometheus"}},
+			}},
+			Volumes: []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+		},
+	}
+
+	configs, err := findPrometheusPodConfigs(context.Background(), fake.NewSimpleClientset(server, serverCM, other), podsTestNamespace)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, "prometheus-main-0", configs[0].pod.Name)
+}
+
+// A pod with a Prometheus config flag whose config volume is missing is a real
+// Prometheus that cannot be read. On its own it must still give an error, not
+// look healthy.
+func TestFindPrometheusPodConfigsReportsUnreadableServer(t *testing.T) {
+	missing := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "prometheus-0", Namespace: podsTestNamespace, Labels: map[string]string{"app": "prometheus"}},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: prometheusContainerName,
+				Args: []string{prometheusConfigFlag + "/etc/prometheus/prometheus.yml"},
+			}},
+		},
+	}
+	unsupported := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "prometheus-1", Namespace: podsTestNamespace, Labels: map[string]string{"app": "prometheus"}},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:         prometheusContainerName,
+				Args:         []string{prometheusConfigFlag + "/etc/prometheus/prometheus.yml"},
+				VolumeMounts: []corev1.VolumeMount{{Name: "scratch", MountPath: "/etc/prometheus"}},
+			}},
+			Volumes: []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+		},
+	}
+
+	for _, pod := range []*corev1.Pod{missing, unsupported} {
+		t.Run(pod.Name, func(t *testing.T) {
+			_, err := findPrometheusPodConfigs(context.Background(), fake.NewSimpleClientset(pod), podsTestNamespace)
+			require.Error(t, err)
+		})
+	}
+}

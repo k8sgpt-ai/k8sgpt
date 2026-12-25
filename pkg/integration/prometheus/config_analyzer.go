@@ -124,20 +124,31 @@ func findPrometheusPodConfigs(ctx context.Context, client kubernetes.Interface, 
 		return nil, err
 	}
 	var configCache = make(map[string]bool)
+	// The first error for a pod that has a Prometheus config flag but whose config could not be located. It is
+	// returned when no config was found at all, so that a Prometheus we cannot read is not reported as healthy.
+	var configErr error
 
 	for _, pod := range pods {
-		// Extract volume of Prometheus config. A pod matched by label that has no Prometheus config flag or config
-		// volume (for example a node-exporter labeled app=prometheus by older
-		// Helm charts) is not a Prometheus server; skip it instead of failing
-		// the analysis of every other pod.
+		// Extract volume of Prometheus config. A pod matched by label without a Prometheus config flag (for
+		// example a node-exporter labeled app=prometheus by older Helm charts) is not a Prometheus server: skip
+		// it instead of failing the analysis of every other pod.
+		if _, err := findPrometheusConfigPath(ctx, client, &pod); err != nil {
+			continue
+		}
 		volume, key, err := findPrometheusConfigVolumeAndKey(ctx, client, &pod)
 		if err != nil {
+			if configErr == nil {
+				configErr = err
+			}
 			continue
 		}
 
 		// See if we processed it already; if so, don't process again.
 		ck, err := configKey(pod.Namespace, volume)
 		if err != nil {
+			if configErr == nil {
+				configErr = err
+			}
 			continue
 		}
 		_, ok := configCache[ck]
@@ -157,6 +168,9 @@ func findPrometheusPodConfigs(ctx context.Context, client kubernetes.Interface, 
 		})
 	}
 
+	if len(configs) == 0 && configErr != nil {
+		return nil, configErr
+	}
 	return configs, nil
 }
 
