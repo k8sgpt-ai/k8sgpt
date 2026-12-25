@@ -959,3 +959,88 @@ func TestHTTPRouteGatewayGetErrorIsNotCheckedAgainstPreviousGateway(t *testing.T
 		t.Fatalf("failures = %q, want %q", got, want)
 	}
 }
+
+func TestHTTPRouteSelectorNamespaceGetErrors(t *testing.T) {
+	s := scheme.Scheme
+	if err := gtwapi.Install(s); err != nil {
+		t.Fatal(err)
+	}
+	mismatchFailure := "HTTPRoute 'default/foohttproute' can't be attached on Gateway 'default/gatewayname', namespace default labels do not match the listener selector."
+	tests := []struct {
+		name      string
+		namespace *corev1.Namespace
+		getErr    error
+		want      []string
+	}{
+		{
+			name:   "403 Forbidden on Namespace Get produces no false positive",
+			getErr: apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, "default", nil),
+		},
+		{
+			name:   "503 ServiceUnavailable on Namespace Get produces no false positive",
+			getErr: apierrors.NewServiceUnavailable("apiserver unavailable"),
+		},
+		{
+			name: "404 NotFound on Namespace Get still reports mismatch",
+			want: []string{mismatchFailure},
+		},
+		{
+			name: "readable Namespace with non-matching labels still reports mismatch",
+			namespace: &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "default",
+					Labels: map[string]string{"foo": "other"},
+				},
+			},
+			want: []string{mismatchFailure},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := gtwapi.PortNumber(80)
+			route := BuildHTTPRoute("foobackend", "gatewayname", "default", &port, "default")
+			gateway := BuildRouteGateway("default", "gatewayname", "Selector")
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "foobackend", Namespace: "default"},
+				Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
+			}
+			objects := []runtime.Object{&route, &gateway, service}
+			if tt.namespace != nil {
+				objects = append(objects, tt.namespace)
+			}
+
+			builder := fakeclient.NewClientBuilder().WithScheme(s).WithRuntimeObjects(objects...)
+			if tt.getErr != nil {
+				getErr := tt.getErr
+				builder = builder.WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c ctrl.WithWatch, key ctrl.ObjectKey, obj ctrl.Object, opts ...ctrl.GetOption) error {
+						if _, ok := obj.(*corev1.Namespace); ok && key.Name == "default" {
+							return getErr
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				})
+			}
+
+			results, err := HTTPRouteAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{CtrlClient: builder.Build()},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("failures = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
