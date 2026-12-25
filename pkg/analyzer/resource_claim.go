@@ -38,12 +38,12 @@ func (ResourceClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error)
 		Kind: kind,
 		ApiVersion: schema.GroupVersion{
 			Group:   "resource.k8s.io",
-			Version: "v1beta1",
+			Version: "v1",
 		},
 		OpenapiSchema: a.OpenapiSchema,
 	}
 
-	client := a.Client.GetClient().ResourceV1beta1()
+	client := a.Client.GetClient().ResourceV1()
 
 	// DeviceClass is cluster-scoped. Do not apply claim name or label selectors
 	// here: they limit which claims are analyzed, but must not hide a referenced
@@ -68,33 +68,55 @@ func (ResourceClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error)
 		var failures []common.Failure
 		reportedDeviceClasses := make(map[string]struct{})
 
+		// A request names its DeviceClass either in exactly or, when it uses a
+		// prioritized list (firstAvailable), in each of its subrequests.
+		type deviceClassReference struct {
+			name  string
+			field string
+		}
+		var references []deviceClassReference
 		for _, request := range claim.Spec.Devices.Requests {
-			if request.DeviceClassName == "" {
+			if request.Exactly != nil {
+				references = append(references, deviceClassReference{
+					name:  request.Exactly.DeviceClassName,
+					field: "spec.devices.requests.exactly.deviceClassName",
+				})
+			}
+			for _, subRequest := range request.FirstAvailable {
+				references = append(references, deviceClassReference{
+					name:  subRequest.DeviceClassName,
+					field: "spec.devices.requests.firstAvailable.deviceClassName",
+				})
+			}
+		}
+
+		for _, reference := range references {
+			if reference.name == "" {
 				continue
 			}
-			if _, ok := knownDeviceClasses[request.DeviceClassName]; ok {
+			if _, ok := knownDeviceClasses[reference.name]; ok {
 				continue
 			}
-			if _, ok := reportedDeviceClasses[request.DeviceClassName]; ok {
+			if _, ok := reportedDeviceClasses[reference.name]; ok {
 				continue
 			}
-			reportedDeviceClasses[request.DeviceClassName] = struct{}{}
+			reportedDeviceClasses[reference.name] = struct{}{}
 
 			failures = append(failures, common.Failure{
 				Text: fmt.Sprintf(
 					"ResourceClaim %s references DeviceClass %s which does not exist.",
 					claim.Name,
-					request.DeviceClassName,
+					reference.name,
 				),
-				KubernetesDoc: apiDoc.GetApiDocV2("spec.devices.requests.deviceClassName"),
+				KubernetesDoc: apiDoc.GetApiDocV2(reference.field),
 				Sensitive: []common.Sensitive{
 					{
 						Unmasked: claim.Name,
 						Masked:   util.MaskString(claim.Name),
 					},
 					{
-						Unmasked: request.DeviceClassName,
-						Masked:   util.MaskString(request.DeviceClassName),
+						Unmasked: reference.name,
+						Masked:   util.MaskString(reference.name),
 					},
 				},
 			})

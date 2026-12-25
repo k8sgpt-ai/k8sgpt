@@ -15,15 +15,18 @@ package analyzer
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"sort"
 	"testing"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 )
@@ -240,4 +243,171 @@ func TestLogAnalyzerReadsPreviousLogsForRestartedContainers(t *testing.T) {
 
 	require.Equal(t, 1, currentLogRequests)
 	require.Equal(t, 1, previousLogRequests)
+}
+
+func TestLogAnalyzer_Concurrent(t *testing.T) {
+	oldPattern := errorPattern
+	errorPattern = regexp.MustCompile(`(fake logs)`)
+	t.Cleanup(func() {
+		errorPattern = oldPattern
+	})
+
+	const numPods = 15
+	objects := make([]runtime.Object, numPods)
+	expectedNames := make([]string, 0, numPods*2)
+
+	for i := 0; i < numPods; i++ {
+		podName := fmt.Sprintf("concurrent-pod-%d", i)
+		objects[i] = &v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      podName,
+				Namespace: "default",
+			},
+			Spec: v1.PodSpec{
+				Containers: []v1.Container{
+					{Name: "c1"},
+					{Name: "c2"},
+				},
+			},
+		}
+		expectedNames = append(expectedNames,
+			fmt.Sprintf("default/%s/c1", podName),
+			fmt.Sprintf("default/%s/c2", podName),
+		)
+	}
+
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: fake.NewSimpleClientset(objects...),
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	analyzer := LogAnalyzer{}
+	results, err := analyzer.Analyze(config)
+	require.NoError(t, err)
+
+	require.Len(t, results, len(expectedNames))
+
+	actualNames := make([]string, len(results))
+	for i, r := range results {
+		actualNames[i] = r.Name
+		require.NotEmpty(t, r.Error)
+		require.Equal(t, "fake logs", r.Error[0].Text)
+	}
+
+	sort.Strings(expectedNames)
+	sort.Strings(actualNames)
+	require.Equal(t, expectedNames, actualNames)
+}
+
+func TestLogAnalyzerErrorMetricCountsAllContainersOfPod(t *testing.T) {
+	clientSet := fake.NewSimpleClientset(
+		&v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+			Spec: v1.PodSpec{
+				Containers: []v1.Container{{Name: "app"}, {Name: "sidecar"}},
+			},
+		},
+		&v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "busy", Namespace: "default"},
+			Spec: v1.PodSpec{
+				Containers: []v1.Container{{Name: "app"}, {Name: "worker"}},
+			},
+		},
+	)
+	logs := map[string]string{
+		"app":     "error: connection refused",
+		"worker":  "failed to read from the queue",
+		"sidecar": "ready",
+	}
+	clientSet.PrependReactor("get", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		logOptions := action.(clienttesting.GenericAction).GetValue().(*v1.PodLogOptions)
+		return true, &runtime.Unknown{Raw: []byte(logs[logOptions.Container])}, nil
+	})
+
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: clientSet,
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	results, err := LogAnalyzer{}.Analyze(config)
+	require.NoError(t, err)
+	require.Len(t, results, 3)
+
+	// The gauge has one series per pod, so it must count the failures of all
+	// its containers, and a clean container must not reset it.
+	require.Equal(t, 1.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Log", "web", "default")))
+	require.Equal(t, 2.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Log", "busy", "default")))
+}
+
+func BenchmarkLogAnalyzer(b *testing.B) {
+	oldPattern := errorPattern
+	errorPattern = regexp.MustCompile(`(fake logs)`)
+	b.Cleanup(func() {
+		errorPattern = oldPattern
+	})
+
+	// Create 100 mock pods with 2 containers each to simulate a realistic cluster
+	const numPods = 100
+	objects := make([]v1.Pod, numPods)
+	for i := 0; i < numPods; i++ {
+		podName := fmt.Sprintf("pod-%d", i)
+		objects[i] = v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      podName,
+				Namespace: "default",
+			},
+			Spec: v1.PodSpec{
+				Containers: []v1.Container{
+					{Name: "app"},
+					{Name: "sidecar"},
+				},
+			},
+			Status: v1.PodStatus{
+				ContainerStatuses: []v1.ContainerStatus{
+					{
+						Name:         "app",
+						RestartCount: int32(i % 2), // 50% restarted pods
+					},
+					{
+						Name:         "sidecar",
+						RestartCount: 0,
+					},
+				},
+			},
+		}
+	}
+
+	runtimeObjects := make([]runtime.Object, numPods)
+	for i := range objects {
+		runtimeObjects[i] = &objects[i]
+	}
+
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: fake.NewSimpleClientset(runtimeObjects...),
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	analyzer := LogAnalyzer{}
+
+	// Reset timer so setup time is not counted
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		_, err := analyzer.Analyze(config)
+		if err != nil {
+			b.Fatalf("Analyze failed: %v", err)
+		}
+	}
 }

@@ -34,7 +34,7 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 		expectations []string
 	}{
 		{
-			name: "PV1 and PVC5 report failures",
+			name: "PVC1, PVC3 and PVC5 report failures",
 			config: common.Analyzer{
 				Client: &kubernetes.Client{
 					Client: fake.NewSimpleClientset(
@@ -103,7 +103,7 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 								Namespace: "default",
 							},
 							Status: appsv1.PersistentVolumeClaimStatus{
-								// Won't contribute to failures.
+								// A Lost claim is reported without any event.
 								Phase: appsv1.ClaimLost,
 							},
 						},
@@ -134,6 +134,7 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 			},
 			expectations: []string{
 				"default/PVC1",
+				"default/PVC3",
 				"default/PVC5",
 			},
 		},
@@ -378,4 +379,35 @@ func TestPersistentVolumeClaimAnalyzer_FailedBinding(t *testing.T) {
 	require.Equal(t, 1, len(results))
 	require.Equal(t, "default/pvc-unbound", results[0].Name)
 	require.Equal(t, "no persistent volumes available for this claim and no storage class is set", results[0].Error[0].Text)
+}
+
+func TestPersistentVolumeClaimAnalyzerReportsLostClaim(t *testing.T) {
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: fake.NewSimpleClientset(
+				&appsv1.PersistentVolumeClaim{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "data-db-0",
+						Namespace: "default",
+					},
+					Spec: appsv1.PersistentVolumeClaimSpec{
+						VolumeName: "pv-data-db-0",
+					},
+					Status: appsv1.PersistentVolumeClaimStatus{
+						Phase: appsv1.ClaimLost,
+					},
+				},
+			),
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	pvcAnalyzer := PvcAnalyzer{}
+	results, err := pvcAnalyzer.Analyze(config)
+	require.NoError(t, err)
+	require.Equal(t, 1, len(results))
+	require.Equal(t, "default/data-db-0", results[0].Name)
+	require.Equal(t, 1, len(results[0].Error))
+	require.Equal(t, "PersistentVolumeClaim data-db-0 is in Lost state: its PersistentVolume pv-data-db-0 no longer exists or is bound to another claim", results[0].Error[0].Text)
 }

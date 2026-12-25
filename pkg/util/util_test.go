@@ -93,6 +93,89 @@ func TestFetchLatestEventScopesToObjectIdentity(t *testing.T) {
 	)
 }
 
+func TestFetchLatestWarningEvent(t *testing.T) {
+	pod := v1.ObjectReference{Kind: "Pod", Namespace: "default", Name: "web", UID: "current"}
+	event := func(name, eventType string, second int64) *v1.Event {
+		return &v1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: name, Namespace: pod.Namespace},
+			InvolvedObject: pod,
+			Type:           eventType,
+			LastTimestamp:  metav1.NewTime(time.Unix(second, 0)),
+		}
+	}
+	normal := event("scheduled", v1.EventTypeNormal, 3)
+	stale := event("stale", v1.EventTypeWarning, 4)
+	stale.InvolvedObject.UID = "previous"
+	client := &kubernetes.Client{Client: fake.NewSimpleClientset(
+		event("warning-1", v1.EventTypeWarning, 1),
+		event("warning-2", v1.EventTypeWarning, 2),
+		normal, stale,
+	)}
+
+	warning, err := FetchLatestWarningEvent(t.Context(), client, pod)
+	require.NoError(t, err)
+	require.NotNil(t, warning)
+	require.Equal(t, "warning-2", warning.Name)
+
+	latest, err := FetchLatestEvent(t.Context(), client, pod)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	require.Equal(t, "scheduled", latest.Name)
+
+	client = &kubernetes.Client{Client: fake.NewSimpleClientset(normal, stale)}
+	warning, err = FetchLatestWarningEvent(t.Context(), client, pod)
+	require.NoError(t, err)
+	require.Nil(t, warning)
+}
+
+func TestFetchLatestEventUsesEventTimeAndSeries(t *testing.T) {
+	pod := v1.ObjectReference{Kind: "Pod", Namespace: "default", Name: "web"}
+	legacy := &v1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "legacy", Namespace: "default"},
+		InvolvedObject: pod,
+		Reason:         "Scheduled",
+		FirstTimestamp: metav1.NewTime(time.Unix(100, 0)),
+		LastTimestamp:  metav1.NewTime(time.Unix(100, 0)),
+	}
+	tests := []struct {
+		name  string
+		event *v1.Event
+	}{
+		{
+			// Events written through the events.k8s.io API set only eventTime.
+			name: "eventTime only",
+			event: &v1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "newer", Namespace: "default"},
+				InvolvedObject: pod,
+				Reason:         "FailedMount",
+				EventTime:      metav1.NewMicroTime(time.Unix(200, 0)),
+			},
+		},
+		{
+			// A repeated events.k8s.io event keeps its first eventTime and records the latest occurrence in series.
+			name: "series lastObservedTime",
+			event: &v1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "newer", Namespace: "default"},
+				InvolvedObject: pod,
+				Reason:         "FailedMount",
+				EventTime:      metav1.NewMicroTime(time.Unix(50, 0)),
+				Series:         &v1.EventSeries{Count: 3, LastObservedTime: metav1.NewMicroTime(time.Unix(200, 0))},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kubeClient := &kubernetes.Client{Client: fake.NewSimpleClientset(legacy.DeepCopy(), tt.event)}
+
+			event, err := FetchLatestEvent(context.Background(), kubeClient, pod)
+
+			require.NoError(t, err)
+			require.NotNil(t, event)
+			require.Equal(t, "newer", event.Name)
+		})
+	}
+}
+
 func TestGetParent(t *testing.T) {
 	ownerName := "test-name"
 	namespace := "test"
@@ -863,9 +946,12 @@ func TestNewHeaders(t *testing.T) {
 
 func TestLabelStrToSelector(t *testing.T) {
 	// empty case returns nil
-	require.Nil(t, LabelStrToSelector(""))
+	sel, err := LabelStrToSelector("")
+	require.NoError(t, err)
+	require.Nil(t, sel)
 
-	sel := LabelStrToSelector("key=value,foo=bar")
+	sel, err = LabelStrToSelector("key=value,foo=bar")
+	require.NoError(t, err)
 	require.NotNil(t, sel)
 
 	// matches exact set
@@ -875,6 +961,36 @@ func TestLabelStrToSelector(t *testing.T) {
 	// does not match different values
 	m2 := map[string]string{"key": "other", "foo": "bar"}
 	require.False(t, sel.Matches(labels.Set(m2)))
+}
+
+func TestLabelStrToSelectorOperators(t *testing.T) {
+	web := labels.Set{"app": "web", "tier": "frontend"}
+	db := labels.Set{"app": "db"}
+
+	tests := []struct {
+		selector string
+		matchWeb bool
+		matchDB  bool
+	}{
+		{selector: "app==web", matchWeb: true, matchDB: false},
+		{selector: "app!=web", matchWeb: false, matchDB: true},
+		{selector: "app = web", matchWeb: true, matchDB: false},
+		{selector: "app in (web,api)", matchWeb: true, matchDB: false},
+		{selector: "app notin (web)", matchWeb: false, matchDB: true},
+		{selector: "tier", matchWeb: true, matchDB: false},
+		{selector: "!tier", matchWeb: false, matchDB: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.selector, func(t *testing.T) {
+			sel, err := LabelStrToSelector(tt.selector)
+			require.NoError(t, err)
+			require.Equal(t, tt.matchWeb, sel.Matches(web))
+			require.Equal(t, tt.matchDB, sel.Matches(db))
+		})
+	}
+
+	_, err := LabelStrToSelector("app in (web")
+	require.Error(t, err)
 }
 
 func TestCaptureOutput(t *testing.T) {

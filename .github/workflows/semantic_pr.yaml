@@ -39,8 +39,8 @@ jobs:
             style
             test
             deps
-          scopes: |
-            deps
+          # No scope allow-list: any scope is accepted, including titles
+          # such as feat(analyze): .... Unscoped titles stay valid.
           # Configure that a scope must always be provided.
           requireScope: false
           # When using "Squash and merge" on a PR with only one commit, GitHub

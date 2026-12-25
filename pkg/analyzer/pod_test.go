@@ -17,12 +17,14 @@ import (
 	"context"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -537,6 +539,336 @@ func TestPodAnalyzer(t *testing.T) {
 					require.Equal(t, tt.expectations[i].failuresCount, len(result.Error))
 				}
 			}
+		})
+	}
+}
+
+func TestPodAnalyzerFailedMountInSameSecondAsScheduled(t *testing.T) {
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "pod-uid"},
+		Status: v1.PodStatus{
+			Phase: v1.PodPending,
+			ContainerStatuses: []v1.ContainerStatus{{
+				Name:  "app",
+				State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+			}},
+		},
+	}
+	ref := v1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID}
+	// On K3s the scheduler recorded microseconds, but kubelet only recorded whole seconds.
+	at := time.Date(2026, 12, 19, 10, 1, 28, 0, time.UTC)
+	scheduled := &v1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "scheduled", Namespace: pod.Namespace},
+		InvolvedObject: ref,
+		Type:           v1.EventTypeNormal,
+		Reason:         "Scheduled",
+		EventTime:      metav1.NewMicroTime(at.Add(345662 * time.Microsecond)),
+	}
+	mount := &v1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "mount", Namespace: pod.Namespace},
+		InvolvedObject: ref,
+		Type:           v1.EventTypeWarning,
+		Reason:         "FailedMount",
+		Message:        `MountVolume.SetUp failed for volume "cfg" : configmap "app-config" not found`,
+		LastTimestamp:  metav1.NewTime(at),
+	}
+
+	results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(pod, scheduled, mount)},
+		Context:   t.Context(),
+		Namespace: pod.Namespace,
+	})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Error, 1)
+	require.Equal(t, mount.Message, results[0].Error[0].Text)
+}
+
+func TestPodAnalyzerProbeKills(t *testing.T) {
+	probeEvent := func(name, container, message string, at time.Time) *v1.Event {
+		return &v1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			InvolvedObject: v1.ObjectReference{
+				Kind:      "Pod",
+				Name:      "web",
+				Namespace: "default",
+				FieldPath: "spec.containers{" + container + "}",
+			},
+			Reason:        "Unhealthy",
+			Message:       message,
+			Type:          v1.EventTypeWarning,
+			LastTimestamp: metav1.NewTime(at),
+		}
+	}
+	pod := func(status v1.ContainerStatus) *v1.Pod {
+		return &v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+			Status:     v1.PodStatus{Phase: v1.PodRunning, ContainerStatuses: []v1.ContainerStatus{status}},
+		}
+	}
+	killed := func(exitCode int32) v1.ContainerState {
+		return v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: exitCode, Reason: "Error"}}
+	}
+	now := time.Now()
+	liveness := `Liveness probe failed: Get "http://10.244.0.14:9090/": dial tcp 10.244.0.14:9090: connect: connection refused`
+
+	tests := []struct {
+		name    string
+		objects []runtime.Object
+		want    []string // substrings of the single failure; nil means no result
+	}{
+		{
+			name: "crash loop caused by a failing liveness probe names the probe",
+			objects: []runtime.Object{
+				pod(v1.ContainerStatus{
+					Name:                 "web",
+					RestartCount:         4,
+					State:                v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+					LastTerminationState: killed(143),
+				}),
+				probeEvent("old", "web", "Liveness probe failed: HTTP probe failed with statuscode: 500", now.Add(-time.Minute)),
+				probeEvent("new", "web", liveness, now),
+			},
+			want: []string{"its probe fails", liveness, "container=web"},
+		},
+		{
+			name: "running container restarted by its liveness probe is reported",
+			objects: []runtime.Object{
+				pod(v1.ContainerStatus{
+					Name:                 "web",
+					Ready:                true,
+					RestartCount:         2,
+					State:                v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					LastTerminationState: killed(137),
+				}),
+				probeEvent("new", "web", liveness, now),
+			},
+			want: []string{"restarted 2 times because its probe fails", liveness},
+		},
+		{
+			name: "a crash with its own exit code is not blamed on an old probe failure",
+			objects: []runtime.Object{
+				pod(v1.ContainerStatus{
+					Name:                 "web",
+					RestartCount:         3,
+					State:                v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+					LastTerminationState: killed(1),
+				}),
+				probeEvent("new", "web", liveness, now),
+			},
+			want: []string{"the last termination reason is Error"},
+		},
+		{
+			name: "a probe failure of another container is ignored",
+			objects: []runtime.Object{
+				pod(v1.ContainerStatus{
+					Name:                 "web",
+					Ready:                true,
+					RestartCount:         2,
+					State:                v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					LastTerminationState: killed(137),
+				}),
+				probeEvent("new", "sidecar", liveness, now),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(tt.objects...)},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			require.NoError(t, err)
+			if tt.want == nil {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			require.Len(t, results[0].Error, 1)
+			for _, s := range tt.want {
+				require.Contains(t, results[0].Error[0].Text, s)
+			}
+			if tt.name == "a crash with its own exit code is not blamed on an old probe failure" {
+				require.NotContains(t, results[0].Error[0].Text, "probe")
+			}
+		})
+	}
+}
+
+func TestPodAnalyzerInitContainerFailedMount(t *testing.T) {
+	const failedMountMsg = `MountVolume.SetUp failed for volume "cfg" : configmap "app-config" not found`
+	const sandboxMsg = "Failed to create pod sandbox: network plugin is not ready"
+
+	podEvent := func(reason, message string) *v1.Event {
+		return &v1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: "evt-1", Namespace: "default"},
+			InvolvedObject: v1.ObjectReference{
+				Kind:      "Pod",
+				Name:      "sample",
+				Namespace: "default",
+			},
+			Reason:  reason,
+			Message: message,
+			Type:    v1.EventTypeWarning,
+		}
+	}
+
+	tests := []struct {
+		name    string
+		objects []runtime.Object
+		want    string // substring of the single failure; empty means no result
+	}{
+		{
+			name: "pending pod with init container and FailedMount reports once",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						InitContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "prepare",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+					},
+				},
+				podEvent("FailedMount", failedMountMsg),
+			},
+			want: failedMountMsg,
+		},
+		{
+			name: "pending pod with multiple init and app containers reports FailedCreatePodSandBox once",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						InitContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "init-1",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+							{
+								Name:  "init-2",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+							},
+						},
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app-1",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+							{
+								Name:  "app-2",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+					},
+				},
+				podEvent("FailedCreatePodSandBox", sandboxMsg),
+			},
+			want: sandboxMsg,
+		},
+		{
+			name: "pending pod with running init container and normal event reports no failure",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						InitContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "prepare",
+								State: v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+							},
+						},
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+					},
+				},
+				podEvent("Started", "Started container prepare"),
+			},
+		},
+		{
+			name: "pending pod with failed init container reports init container termination",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						InitContainerStatuses: []v1.ContainerStatus{
+							{
+								Name: "prepare",
+								State: v1.ContainerState{
+									Terminated: &v1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"},
+								},
+							},
+						},
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+							},
+						},
+					},
+				},
+				podEvent("Created", "Created container prepare"),
+			},
+			want: "the termination reason is Error exitCode=1 container=prepare pod=sample",
+		},
+		{
+			name: "pending pod with multiple ContainerCreating containers reports FailedMount once",
+			objects: []runtime.Object{
+				&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
+					Status: v1.PodStatus{
+						Phase: v1.PodPending,
+						ContainerStatuses: []v1.ContainerStatus{
+							{
+								Name:  "app",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+							},
+							{
+								Name:  "sidecar",
+								State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+							},
+						},
+					},
+				},
+				podEvent("FailedMount", failedMountMsg),
+			},
+			want: failedMountMsg,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(tt.objects...)},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			require.NoError(t, err)
+			if tt.want == "" {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			require.Len(t, results[0].Error, 1)
+			require.Contains(t, results[0].Error[0].Text, tt.want)
 		})
 	}
 }

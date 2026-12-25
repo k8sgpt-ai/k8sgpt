@@ -74,32 +74,27 @@ func (ConfigMapAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			}
 		}
 
-		// Check environment variables in init containers
-		for _, container := range pod.Spec.InitContainers {
-			for _, env := range container.EnvFrom {
-				if env.ConfigMapRef != nil {
-					markUsed(env.ConfigMapRef.Name)
+		markEnvConfigMaps := func(envFrom []v1.EnvFromSource, env []v1.EnvVar) {
+			for _, source := range envFrom {
+				if source.ConfigMapRef != nil {
+					markUsed(source.ConfigMapRef.Name)
 				}
 			}
-			for _, env := range container.Env {
-				if env.ValueFrom != nil && env.ValueFrom.ConfigMapKeyRef != nil {
-					markUsed(env.ValueFrom.ConfigMapKeyRef.Name)
+			for _, variable := range env {
+				if variable.ValueFrom != nil && variable.ValueFrom.ConfigMapKeyRef != nil {
+					markUsed(variable.ValueFrom.ConfigMapKeyRef.Name)
 				}
 			}
 		}
 
-		// Check environment variables
+		for _, container := range pod.Spec.InitContainers {
+			markEnvConfigMaps(container.EnvFrom, container.Env)
+		}
 		for _, container := range pod.Spec.Containers {
-			for _, env := range container.EnvFrom {
-				if env.ConfigMapRef != nil {
-					markUsed(env.ConfigMapRef.Name)
-				}
-			}
-			for _, env := range container.Env {
-				if env.ValueFrom != nil && env.ValueFrom.ConfigMapKeyRef != nil {
-					markUsed(env.ValueFrom.ConfigMapKeyRef.Name)
-				}
-			}
+			markEnvConfigMaps(container.EnvFrom, container.Env)
+		}
+		for _, container := range pod.Spec.EphemeralContainers {
+			markEnvConfigMaps(container.EnvFrom, container.Env)
 		}
 	}
 
@@ -120,7 +115,7 @@ func (ConfigMapAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		}
 
 		// Check for unused ConfigMaps
-		if !usedConfigMaps[cmKey] {
+		if !usedConfigMaps[cmKey] && !isRootCAConfigMap(cm) {
 			failures = append(failures, common.Failure{
 				Text:      fmt.Sprintf("ConfigMap %s is not used by any pods in the namespace", cm.Name),
 				Sensitive: []common.Sensitive{},
@@ -186,6 +181,15 @@ func isKnownSidecarPattern(cm v1.ConfigMap) bool {
 	}
 
 	return false
+}
+
+// isRootCAConfigMap detects the kube-root-ca.crt ConfigMap that the
+// kube-controller-manager publishes into every namespace for the projected
+// service account volume. It exists even in namespaces without pods (such as
+// kube-public and kube-node-lease) and is recreated when deleted, so reporting
+// it as unused is never actionable.
+func isRootCAConfigMap(cm v1.ConfigMap) bool {
+	return cm.Name == "kube-root-ca.crt"
 }
 
 // shouldSkipUsageCheck allows users to opt-out of usage checking

@@ -23,6 +23,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -82,6 +83,11 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					Text:      condition.Message,
 					Sensitive: []common.Sensitive{},
 				})
+			case autoscalingv2.ScaledToZero:
+				// ScaledToZero only says whether the HPA controller scaled the
+				// target to zero. With the HPAScaleToZero feature gate, on by
+				// default since Kubernetes 1.37, it is set on every rescale and
+				// False is the normal state, so neither value is a fault.
 			default:
 				if condition.Status == corev1.ConditionFalse {
 					failures = append(failures, common.Failure{
@@ -95,26 +101,31 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// check ScaleTargetRef exist
 		scaleTargetRef := hpa.Spec.ScaleTargetRef
 		var podInfo PodInfo
+		var targetErr error
 		supportedKind := true
 
 		switch strings.ToLower(scaleTargetRef.Kind) {
 		case "deployment":
 			deployment, err := a.Client.GetClient().AppsV1().Deployments(hpa.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
+			targetErr = err
 			if err == nil {
 				podInfo = DeploymentInfo{deployment}
 			}
 		case "replicationcontroller":
 			rc, err := a.Client.GetClient().CoreV1().ReplicationControllers(hpa.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
+			targetErr = err
 			if err == nil {
 				podInfo = ReplicationControllerInfo{rc}
 			}
 		case "replicaset":
 			rs, err := a.Client.GetClient().AppsV1().ReplicaSets(hpa.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
+			targetErr = err
 			if err == nil {
 				podInfo = ReplicaSetInfo{rs}
 			}
 		case "statefulset":
 			ss, err := a.Client.GetClient().AppsV1().StatefulSets(hpa.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
+			targetErr = err
 			if err == nil {
 				podInfo = StatefulSetInfo{ss}
 			}
@@ -127,9 +138,9 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		}
 
 		if podInfo == nil {
-			// an unsupported kind was never looked up, so it is not a missing
-			// target and the failure for it has already been recorded
-			if supportedKind {
+			// Only NotFound confirms that the target is missing. Other lookup
+			// errors leave it unverified; independent HPA findings still apply.
+			if supportedKind && apierrors.IsNotFound(targetErr) {
 				doc := apiDoc.GetApiDocV2("spec.scaleTargetRef")
 
 				failures = append(failures, common.Failure{
@@ -143,10 +154,10 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					},
 				})
 			}
-		} else {
+		} else if hpaUsesResourceUtilization(hpa.Spec) {
 			containers := len(podInfo.GetPodSpec().Containers)
 			for _, container := range podInfo.GetPodSpec().Containers {
-				if container.Resources.Requests == nil || container.Resources.Limits == nil {
+				if len(container.Resources.Requests) == 0 {
 					containers--
 				}
 			}
@@ -193,6 +204,30 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 	}
 
 	return a.Results, nil
+}
+
+// hpaUsesResourceUtilization reports whether the HPA scales on a resource
+// utilization target, the only kind of metric the HPA controller computes as
+// a percentage of container requests. Pods, Object and External metrics, and
+// resource metrics with an AverageValue target, do not need requests. An HPA
+// with no metrics is defaulted by the API server to 80% CPU utilization.
+func hpaUsesResourceUtilization(spec autoscalingv2.HorizontalPodAutoscalerSpec) bool {
+	if len(spec.Metrics) == 0 {
+		return true
+	}
+	for _, metric := range spec.Metrics {
+		switch metric.Type {
+		case autoscalingv2.ResourceMetricSourceType:
+			if metric.Resource != nil && metric.Resource.Target.Type == autoscalingv2.UtilizationMetricType {
+				return true
+			}
+		case autoscalingv2.ContainerResourceMetricSourceType:
+			if metric.ContainerResource != nil && metric.ContainerResource.Target.Type == autoscalingv2.UtilizationMetricType {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type PodInfo interface {
