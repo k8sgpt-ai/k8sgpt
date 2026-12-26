@@ -19,6 +19,8 @@ import (
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -342,4 +344,45 @@ func TestStorageAnalyzerMultipleDefaultsWithBetaAnnotation(t *testing.T) {
 	if len(results) != 2 {
 		t.Errorf("expected 2 results, got %d", len(results))
 	}
+}
+
+func TestStorageAnalyzerClearsStaleMetrics(t *testing.T) {
+	ctx := context.Background()
+	defaultClass := map[string]string{"storageclass.kubernetes.io/is-default-class": "true"}
+	clientset := fake.NewSimpleClientset(
+		&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "stale-sc-a", Annotations: defaultClass}},
+		&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "stale-sc-b", Annotations: defaultClass}},
+		&v1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "stale-pv"},
+			Status:     v1.PersistentVolumeStatus{Phase: v1.VolumeFailed},
+		},
+		&v1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "stale-pvc", Namespace: "default"},
+			Status:     v1.PersistentVolumeClaimStatus{Phase: v1.ClaimLost},
+		},
+	)
+	config := common.Analyzer{
+		Client:    &kubernetes.Client{Client: clientset},
+		Context:   ctx,
+		Namespace: "default",
+	}
+
+	_, err := StorageAnalyzer{}.Analyze(config)
+	require.NoError(t, err)
+	require.Equal(t, 1.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Storage/StorageClass", "stale-sc-a", "")))
+	require.Equal(t, 1.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Storage/PersistentVolume", "stale-pv", "")))
+	require.Equal(t, 1.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Storage/PersistentVolumeClaim", "stale-pvc", "default")))
+
+	require.NoError(t, clientset.StorageV1().StorageClasses().Delete(ctx, "stale-sc-a", metav1.DeleteOptions{}))
+	require.NoError(t, clientset.CoreV1().PersistentVolumes().Delete(ctx, "stale-pv", metav1.DeleteOptions{}))
+	require.NoError(t, clientset.CoreV1().PersistentVolumeClaims("default").Delete(ctx, "stale-pvc", metav1.DeleteOptions{}))
+
+	results, err := StorageAnalyzer{}.Analyze(config)
+	require.NoError(t, err)
+	require.Empty(t, results)
+
+	// DeleteLabelValues reports whether the series still existed.
+	require.False(t, AnalyzerErrorsMetric.DeleteLabelValues("Storage/StorageClass", "stale-sc-a", ""))
+	require.False(t, AnalyzerErrorsMetric.DeleteLabelValues("Storage/PersistentVolume", "stale-pv", ""))
+	require.False(t, AnalyzerErrorsMetric.DeleteLabelValues("Storage/PersistentVolumeClaim", "stale-pvc", "default"))
 }
