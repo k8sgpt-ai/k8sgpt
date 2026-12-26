@@ -616,3 +616,34 @@ func TestServiceAnalyzerLabelSelectorFiltering(t *testing.T) {
 	require.Equal(t, 1, len(results))
 	require.Equal(t, "default/Endpoint1", results[0].Name)
 }
+
+func TestServiceAnalyzerReportsSelectorLabelsInFixedOrder(t *testing.T) {
+	config := common.Analyzer{
+		Client: &kubernetes.Client{Client: fake.NewSimpleClientset(
+			&v1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"}}, //nolint:staticcheck // the analyzer still reads Endpoints
+			&v1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+				Spec:       v1.ServiceSpec{Selector: map[string]string{"d": "4", "b": "2", "a": "1", "c": "3"}},
+			},
+		)},
+		Context: context.Background(),
+	}
+
+	// Go starts every loop over a map at a random entry, so one run proves nothing.
+	for range 20 {
+		results, err := (ServiceAnalyzer{}).Analyze(config)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+
+		var texts []string
+		for _, failure := range results[0].Error {
+			texts = append(texts, failure.Text)
+		}
+		require.Equal(t, []string{
+			"Service has no endpoints, expected label a=1",
+			"Service has no endpoints, expected label b=2",
+			"Service has no endpoints, expected label c=3",
+			"Service has no endpoints, expected label d=4",
+		}, texts)
+	}
+}
