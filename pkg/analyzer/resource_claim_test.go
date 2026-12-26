@@ -112,6 +112,28 @@ func TestResourceClaimAnalyzerReadsResourceV1(t *testing.T) {
 	require.Equal(t, "default/workload-devices", results[0].Name)
 }
 
+func TestResourceClaimAnalyzerNeedsResourceV1(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	// Like the API server before Kubernetes 1.34, answer resource.k8s.io/v1
+	// with NotFound.
+	client.PrependReactor("*", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		gvr := action.GetResource()
+		if gvr.GroupVersion() == resourcev1.SchemeGroupVersion {
+			return true, nil, apierrors.NewNotFound(gvr.GroupResource(), "")
+		}
+		return false, nil, nil
+	})
+	config := common.Analyzer{
+		Client:    &kubernetes.Client{Client: client},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	_, err := (ResourceClaimAnalyzer{}).Analyze(config)
+	require.ErrorContains(t, err, "the cluster does not serve resource.k8s.io/v1, this analyzer needs Kubernetes 1.34 or newer")
+	require.True(t, apierrors.IsNotFound(err))
+}
+
 func TestResourceClaimAnalyzerChecksFirstAvailableSubRequests(t *testing.T) {
 	tests := []struct {
 		name           string
