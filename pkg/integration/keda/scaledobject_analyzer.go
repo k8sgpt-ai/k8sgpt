@@ -27,7 +27,7 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 		OpenapiSchema: a.OpenapiSchema,
 	}
 
-	list, err := kClient.ScaledObjects(a.Namespace).List(a.Context, metav1.ListOptions{})
+	list, err := kClient.ScaledObjects(a.Namespace).List(a.Context, a.ListOptions())
 	if err != nil {
 		return nil, err
 	}
