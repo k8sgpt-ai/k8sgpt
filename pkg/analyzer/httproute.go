@@ -187,6 +187,14 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// Check if the Backends are valid services and ports are matching with services Ports
 		for _, rule := range route.Spec.Rules {
 			for _, backend := range rule.BackendRefs {
+				// Only core Kubernetes Services are validated here. Backends that
+				// reference a different Group/Kind (e.g. Envoy Gateway's
+				// gateway.envoyproxy.io/Backend) are not Services and must be
+				// skipped, otherwise they are falsely reported as missing Services.
+				if (backend.Group != nil && *backend.Group != "") ||
+					(backend.Kind != nil && *backend.Kind != "Service") {
+					continue
+				}
 				// A backendRef may name a Service in another namespace (allowed by a
 				// ReferenceGrant there); only an unset namespace means the route's own.
 				backendNamespace := route.Namespace
