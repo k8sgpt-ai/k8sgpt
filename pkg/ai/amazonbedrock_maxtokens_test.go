@@ -24,7 +24,7 @@ func TestAmazonBedrockUnsetMaxTokensKeepsCatalogDefault(t *testing.T) {
 	}{
 		{
 			name:  "messages max_tokens",
-			model: "anthropic.claude-sonnet-4-20250514-v1:0",
+			model: "anthropic.claude-sonnet-4-5-20250929-v1:0",
 			reply: `{"content":[{"type":"text","text":"ok"}]}`,
 			path:  []string{"max_tokens"},
 		},
@@ -42,7 +42,7 @@ func TestAmazonBedrockUnsetMaxTokensKeepsCatalogDefault(t *testing.T) {
 		},
 		{
 			name:       "configured max tokens overrides the catalog",
-			model:      "anthropic.claude-sonnet-4-20250514-v1:0",
+			model:      "anthropic.claude-sonnet-4-5-20250929-v1:0",
 			configured: 512,
 			reply:      `{"content":[{"type":"text","text":"ok"}]}`,
 			path:       []string{"max_tokens"},
