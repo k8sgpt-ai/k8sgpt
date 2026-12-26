@@ -679,6 +679,13 @@ func (a *Analysis) GetAIResults(output string, anonymize bool) error {
 				sets = append(sets, failure.Sensitive)
 			}
 			mapping = sensitiveMapping(append(sets, resourceSensitive(analysis.Name))...)
+			// Numbered masks instead of the random ones: an unchanged finding
+			// must give the same prompt in every analysis, because the cache
+			// key is built from it. In capitals and with an underscore, so that
+			// a model has no reason to capitalize, translate or hyphenate them.
+			for i := range mapping {
+				mapping[i].Masked = fmt.Sprintf("MASKED_%d", i+1)
+			}
 		}
 
 		if bar != nil && verbose {
