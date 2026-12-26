@@ -33,6 +33,8 @@ func (h *Handler) Analyze(ctx context.Context, i *schemav1.AnalyzeRequest) (
 		false,      // Interactive mode disabled in server mode
 		[]string{}, //TODO: add custom http headers in server mode
 		false,      // with stats disable
+		0,          // Kubernetes client QPS: client-go default
+		0,          // Kubernetes client burst: client-go default
 	)
 	if err != nil {
 		return &schemav1.AnalyzeResponse{}, err
