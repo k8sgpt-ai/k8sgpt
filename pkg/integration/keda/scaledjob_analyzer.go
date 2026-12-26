@@ -22,7 +22,6 @@ import (
 	kedaSchema "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/kedacore/keda/v2/pkg/generated/clientset/versioned/typed/keda/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // defaultScaledJobMaxReplicaCount is the maxReplicaCount KEDA uses for a
@@ -45,7 +44,7 @@ func (s *ScaledJobAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) 
 		OpenapiSchema: a.OpenapiSchema,
 	}
 
-	list, err := kClient.ScaledJobs(a.Namespace).List(a.Context, metav1.ListOptions{})
+	list, err := kClient.ScaledJobs(a.Namespace).List(a.Context, a.ListOptions())
 	if err != nil {
 		return nil, err
 	}
