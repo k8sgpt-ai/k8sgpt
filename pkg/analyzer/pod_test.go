@@ -15,7 +15,9 @@ package analyzer
 
 import (
 	"context"
+	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -582,6 +585,86 @@ func TestPodAnalyzerFailedMountInSameSecondAsScheduled(t *testing.T) {
 	require.Len(t, results, 1)
 	require.Len(t, results[0].Error, 1)
 	require.Equal(t, mount.Message, results[0].Error[0].Text)
+}
+
+func TestPodAnalyzerResolvedStartWarning(t *testing.T) {
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "pod-uid"},
+		Status: v1.PodStatus{
+			Phase: v1.PodPending,
+			ContainerStatuses: []v1.ContainerStatus{{
+				Name:  "app",
+				State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+			}},
+		},
+	}
+	event := func(eventType, reason string, second int64, uid types.UID) *v1.Event {
+		return &v1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", strings.ToLower(reason), second), Namespace: pod.Namespace},
+			InvolvedObject: v1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: uid},
+			Type:           eventType,
+			Reason:         reason,
+			Message:        reason,
+			LastTimestamp:  metav1.Unix(second, 0),
+		}
+	}
+	warning := func(reason string, second int64) *v1.Event {
+		return event(v1.EventTypeWarning, reason, second, pod.UID)
+	}
+	progress := func(reason string, second int64) *v1.Event {
+		return event(v1.EventTypeNormal, reason, second, pod.UID)
+	}
+
+	tests := []struct {
+		name   string
+		events []runtime.Object
+		want   string // text of the single failure; empty means no result
+	}{
+		{
+			name:   "image pull after the mount",
+			events: []runtime.Object{warning("FailedMount", 1), progress("Pulling", 30)},
+		},
+		{
+			name:   "image already on the node",
+			events: []runtime.Object{warning("FailedCreatePodSandBox", 1), progress("Pulled", 30)},
+		},
+		{
+			name:   "image pull in the same second",
+			events: []runtime.Object{warning("FailedMount", 1), progress("Pulling", 1)},
+		},
+		{
+			name:   "mount fails again after the image pull",
+			events: []runtime.Object{progress("Pulling", 1), warning("FailedMount", 30)},
+			want:   "FailedMount",
+		},
+		{
+			name:   "newer event says nothing about the mount",
+			events: []runtime.Object{warning("FailedMount", 1), progress("Scheduled", 30)},
+			want:   "FailedMount",
+		},
+		{
+			name:   "image pull of an earlier pod with the same name",
+			events: []runtime.Object{warning("FailedMount", 1), event(v1.EventTypeNormal, "Pulling", 1, "old-uid")},
+			want:   "FailedMount",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(append(tt.events, pod)...)},
+				Context:   t.Context(),
+				Namespace: pod.Namespace,
+			})
+			require.NoError(t, err)
+			if tt.want == "" {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			require.Len(t, results[0].Error, 1)
+			require.Equal(t, tt.want, results[0].Error[0].Text)
+		})
+	}
 }
 
 func TestPodAnalyzerProbeKills(t *testing.T) {

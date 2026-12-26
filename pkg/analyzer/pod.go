@@ -78,7 +78,7 @@ func (PodAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			if hasContainerStarting(pod.Status.InitContainerStatuses) || hasContainerStarting(pod.Status.ContainerStatuses) {
 				// A Scheduled event with subsecond precision can sort after a FailedMount in the same second.
 				evt, err := util.FetchLatestWarningEvent(a.Context, a.Client, podReference)
-				if err == nil && evt != nil && isEvtErrorReason(evt.Reason) && evt.Message != "" {
+				if err == nil && evt != nil && isEvtErrorReason(evt.Reason) && evt.Message != "" && !isResolvedStartWarning(a, podReference, evt) {
 					failures = append(failures, common.Failure{
 						Text:      evt.Message,
 						Sensitive: []common.Sensitive{},
@@ -235,6 +235,32 @@ func probeKillMessage(a common.Analyzer, pod v1.ObjectReference, status v1.Conta
 		return ""
 	}
 	return newest.Message
+}
+
+// isResolvedStartWarning reports whether the kubelet got past a mount or sandbox warning of a pod that is still
+// starting. It pulls images and creates containers only after the volumes are mounted and the sandbox is up, so any
+// such event since the warning means that it no longer applies. The kubelet records whole seconds, so an event from
+// the same second counts too.
+func isResolvedStartWarning(a common.Analyzer, pod v1.ObjectReference, warning *v1.Event) bool {
+	selector := fields.Set{"involvedObject.kind": pod.Kind, "involvedObject.name": pod.Name}
+	events, err := a.Client.GetClient().CoreV1().Events(pod.Namespace).List(a.Context,
+		metav1.ListOptions{FieldSelector: selector.AsSelector().String()})
+	if err != nil {
+		return false
+	}
+	for i := range events.Items {
+		evt := &events.Items[i]
+		if evt.InvolvedObject.Kind != pod.Kind || evt.InvolvedObject.Name != pod.Name || evt.InvolvedObject.UID != warning.InvolvedObject.UID {
+			continue
+		}
+		switch evt.Reason {
+		case "Pulling", "Pulled", "Created":
+			if !util.EventTime(evt).Before(util.EventTime(warning)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isErrorReason(reason string) bool {
