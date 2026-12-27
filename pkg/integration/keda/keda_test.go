@@ -16,6 +16,7 @@ package keda
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
@@ -26,6 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/repo"
+	"helm.sh/helm/v3/pkg/storage/driver"
 )
 
 type mockHelmClient struct {
@@ -160,8 +162,8 @@ func TestKeda_GetNamespace_NotFound(t *testing.T) {
 	assert.Equal(t, codes.NotFound, st.Code())
 }
 
-func TestKeda_GetNamespace_NilHelm(t *testing.T) {
-	k := &Keda{}
+func TestKeda_GetNamespace_NoReleases(t *testing.T) {
+	k := &Keda{listReleases: func() ([]*release.Release, error) { return nil, nil }}
 	ns, err := k.GetNamespace()
 	require.Error(t, err)
 	assert.Empty(t, ns)
@@ -191,12 +193,121 @@ func TestKeda_AddAnalyzer(t *testing.T) {
 	assert.Contains(t, mergedMap, "ScaledJob")
 }
 
-func TestKeda_InitHelmClient_AlreadySet(t *testing.T) {
+func TestKeda_HelmClient_UsesInjectedClientForEveryNamespace(t *testing.T) {
 	mock := &mockHelmClient{}
 	k := (&Keda{}).WithHelmClient(mock)
-	err := k.initHelmClient()
+	for _, namespace := range []string{"keda", "default", ""} {
+		helm, err := k.helmClient(namespace)
+		require.NoError(t, err)
+		assert.Same(t, mock, helm)
+	}
+}
+
+// recordingHelm returns a Keda whose Helm clients come from clients, keyed by
+// namespace, and records the namespaces it asked for.
+func recordingHelm(clients map[string]*mockHelmClient) (*Keda, *[]string) {
+	var asked []string
+	k := &Keda{newHelm: func(namespace string) (helmclient.Client, error) {
+		asked = append(asked, namespace)
+		if c, ok := clients[namespace]; ok {
+			return c, nil
+		}
+		return &mockHelmClient{uninstallReleaseFunc: func(*helmclient.ChartSpec) error {
+			return fmt.Errorf("uninstall: Release not loaded: %s: %w", ReleaseName, driver.ErrReleaseNotFound)
+		}}, nil
+	}}
+	return k, &asked
+}
+
+func TestKeda_Deploy_StoresReleaseInInstallNamespace(t *testing.T) {
+	var installedInto string
+	k, asked := recordingHelm(map[string]*mockHelmClient{
+		"keda": {
+			installOrUpgradeChartFunc: func(ctx context.Context, spec *helmclient.ChartSpec, opts *helmclient.GenericHelmOptions) (*release.Release, error) {
+				installedInto = spec.Namespace
+				return &release.Release{Name: ReleaseName, Namespace: spec.Namespace}, nil
+			},
+		},
+	})
+
+	require.NoError(t, k.Deploy("keda"))
+	assert.Equal(t, []string{"keda"}, *asked, "the Helm client is created for the install namespace")
+	assert.Equal(t, "keda", installedInto)
+}
+
+func TestKeda_UninstallRelease_FromInstallNamespace(t *testing.T) {
+	uninstalled := false
+	k, asked := recordingHelm(map[string]*mockHelmClient{
+		"keda": {uninstallReleaseFunc: func(spec *helmclient.ChartSpec) error {
+			uninstalled = spec.ReleaseName == ReleaseName
+			return nil
+		}},
+	})
+
+	require.NoError(t, k.uninstallRelease("keda", "keda", ""))
+	assert.True(t, uninstalled)
+	assert.Equal(t, []string{"keda", ""}, *asked, "each namespace is checked once")
+}
+
+func TestKeda_UninstallRelease_RemovesRecordsInEveryNamespace(t *testing.T) {
+	var removedFrom []string
+	remove := func(namespace string) *mockHelmClient {
+		return &mockHelmClient{uninstallReleaseFunc: func(*helmclient.ChartSpec) error {
+			removedFrom = append(removedFrom, namespace)
+			return nil
+		}}
+	}
+	k, _ := recordingHelm(map[string]*mockHelmClient{"keda": remove("keda"), "": remove("")})
+
+	require.NoError(t, k.uninstallRelease("keda", "keda", ""))
+	assert.Equal(t, []string{"keda", ""}, removedFrom, "a cluster upgraded from an older version holds a record in both")
+}
+
+func TestKeda_UninstallRelease_FallsBackToLegacyNamespace(t *testing.T) {
+	uninstalled := false
+	k, asked := recordingHelm(map[string]*mockHelmClient{
+		"": {uninstallReleaseFunc: func(*helmclient.ChartSpec) error {
+			uninstalled = true
+			return nil
+		}},
+	})
+
+	require.NoError(t, k.uninstallRelease("default", "keda", ""))
+	assert.True(t, uninstalled, "a release stored by an older K8sGPT version is still removed")
+	assert.Equal(t, []string{"default", "keda", ""}, *asked)
+}
+
+func TestKeda_UninstallRelease_NotFoundAnywhere(t *testing.T) {
+	k, asked := recordingHelm(nil)
+
+	err := k.uninstallRelease("keda", "keda", "")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, driver.ErrReleaseNotFound)
+	assert.Equal(t, []string{"keda", ""}, *asked, "each namespace is tried once")
+}
+
+func TestKeda_UninstallRelease_StopsOnOtherErrors(t *testing.T) {
+	mockErr := errors.New("connection refused")
+	k, asked := recordingHelm(map[string]*mockHelmClient{
+		"keda": {uninstallReleaseFunc: func(*helmclient.ChartSpec) error { return mockErr }},
+	})
+
+	err := k.uninstallRelease("keda", "", "")
+	require.ErrorIs(t, err, mockErr)
+	assert.Equal(t, []string{"keda"}, *asked)
+}
+
+func TestKeda_GetNamespace_FindsReleaseInAnyNamespace(t *testing.T) {
+	k := &Keda{listReleases: func() ([]*release.Release, error) {
+		return []*release.Release{
+			{Name: "other-release", Namespace: "default"},
+			{Name: ReleaseName, Namespace: "keda"},
+		}, nil
+	}}
+
+	ns, err := k.GetNamespace()
 	require.NoError(t, err)
-	assert.Same(t, mock, k.helm)
+	assert.Equal(t, "keda", ns)
 }
 
 func TestKeda_GetNamespace_ListReleasesError(t *testing.T) {

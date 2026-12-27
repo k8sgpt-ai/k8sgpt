@@ -18,6 +18,8 @@ import (
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 )
 
 type ReplicaSetAnalyzer struct{}
@@ -41,12 +43,12 @@ func (ReplicaSetAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 	for _, rs := range list.Items {
 		var failures []common.Failure
 
-		// ReplicaFailure is reported by the ReplicaSet controller when a Pod
-		// fails to be created, independent of how many Pods already exist.
-		// Evaluate it regardless of the current replica count so a partially
-		// fulfilled ReplicaSet can still surface a failed scale-up.
+		// The controller can fail to create or delete pods while other replicas are running.
 		for _, rsStatus := range rs.Status.Conditions {
-			if rsStatus.Type == "ReplicaFailure" && rsStatus.Reason == "FailedCreate" {
+			if rsStatus.Type != appsv1.ReplicaSetReplicaFailure || rsStatus.Status != corev1.ConditionTrue {
+				continue
+			}
+			if rsStatus.Reason == "FailedCreate" || rsStatus.Reason == "FailedDelete" {
 				failures = append(failures, common.Failure{
 					Text:      rsStatus.Message,
 					Sensitive: []common.Sensitive{},

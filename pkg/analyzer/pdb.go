@@ -15,6 +15,8 @@ package analyzer
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
@@ -85,7 +87,10 @@ func (PdbAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			if pdb.Spec.Selector != nil {
 				reason := cond.Reason
 
-				for k, v := range pdb.Spec.Selector.MatchLabels {
+				// Sorted, so that the same finding reads the same in every analysis.
+				// The AI cache and the Results of the operator depend on it.
+				for _, k := range slices.Sorted(maps.Keys(pdb.Spec.Selector.MatchLabels)) {
+					v := pdb.Spec.Selector.MatchLabels[k]
 					failures = append(failures, common.Failure{
 						Text:          fmt.Sprintf("%s, expected pdb pod label %s=%s", reason, k, v),
 						KubernetesDoc: doc,

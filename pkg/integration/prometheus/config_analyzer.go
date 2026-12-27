@@ -27,9 +27,13 @@ const (
 	configReloaderConfigFlag    = "--config-file="
 )
 
-var prometheusPodLabels = map[string]string{
-	"app":                    "prometheus",
-	"app.kubernetes.io/name": "prometheus",
+// prometheusPodLabels are the label selectors used to find Prometheus pods.
+// Prometheus Operator labels PrometheusAgent pods
+// app.kubernetes.io/name=prometheus-agent.
+var prometheusPodLabels = []map[string]string{
+	{"app": "prometheus"},
+	{"app.kubernetes.io/name": "prometheus"},
+	{"app.kubernetes.io/name": "prometheus-agent"},
 }
 
 type ConfigAnalyzer struct {
@@ -120,18 +124,29 @@ func findPrometheusPodConfigs(ctx context.Context, client kubernetes.Interface, 
 		return nil, err
 	}
 	var configCache = make(map[string]bool)
+	// The first error for a server pod whose config could not be located.
+	var configErr error
 
 	for _, pod := range pods {
-		// Extract volume of Prometheus config.
+		// Every pod here is a Prometheus server (findPrometheusPods returns only pods with a config flag). If its
+		// config cannot be located (for example a projected volume, or a volume that is neither a ConfigMap nor a
+		// Secret), remember the error and return it below if no config is found at all, so that a Prometheus we
+		// cannot read is not reported as healthy.
 		volume, key, err := findPrometheusConfigVolumeAndKey(ctx, client, &pod)
 		if err != nil {
-			return nil, err
+			if configErr == nil {
+				configErr = err
+			}
+			continue
 		}
 
 		// See if we processed it already; if so, don't process again.
 		ck, err := configKey(pod.Namespace, volume)
 		if err != nil {
-			return nil, err
+			if configErr == nil {
+				configErr = err
+			}
+			continue
 		}
 		_, ok := configCache[ck]
 		if ok {
@@ -150,32 +165,46 @@ func findPrometheusPodConfigs(ctx context.Context, client kubernetes.Interface, 
 		})
 	}
 
+	if len(configs) == 0 && configErr != nil {
+		return nil, configErr
+	}
 	return configs, nil
 }
 
 func findPrometheusPods(ctx context.Context, client kubernetes.Interface, namespace string) ([]corev1.Pod, error) {
+	// A pod is a Prometheus server only if one of its containers has a Prometheus config flag. A pod matched by
+	// label without one (for example a node-exporter labeled app=prometheus by older Helm charts) is not a server,
+	// so it is not returned and the container-name fallback still runs when only such pods carry the label.
+	isServer := func(pod *corev1.Pod) bool {
+		_, err := findPrometheusConfigPath(ctx, client, pod)
+		return err == nil
+	}
+
 	var proms []corev1.Pod
-	for k, v := range prometheusPodLabels {
-		pods, err := util.GetPodListByLabels(client, namespace, map[string]string{
-			k: v,
-		})
+	for _, labels := range prometheusPodLabels {
+		pods, err := util.GetPodListByLabels(client, namespace, labels)
 		if err != nil {
 			return nil, err
 		}
-		proms = append(proms, pods.Items...)
+		for i := range pods.Items {
+			if isServer(&pods.Items[i]) {
+				proms = append(proms, pods.Items[i])
+			}
+		}
 	}
 
-	// If we still haven't found any Prometheus pods, make a last-ditch effort to
-	// scrape the namespace for "prometheus" containers.
+	// If no Prometheus server was found by label, make a last-ditch effort to scrape the namespace for a pod with a
+	// "prometheus" container that has a config flag.
 	if len(proms) == 0 {
 		pods, err := client.CoreV1().Pods(namespace).List(ctx, v1.ListOptions{})
 		if err != nil {
 			return nil, err
 		}
-		for _, pod := range pods.Items {
-			for _, c := range pod.Spec.Containers {
-				if c.Name == prometheusContainerName {
-					proms = append(proms, pod)
+		for i := range pods.Items {
+			for _, c := range pods.Items[i].Spec.Containers {
+				if c.Name == prometheusContainerName && isServer(&pods.Items[i]) {
+					proms = append(proms, pods.Items[i])
+					break
 				}
 			}
 		}

@@ -44,6 +44,8 @@ var (
 	customAnalysis  bool
 	customHeaders   []string
 	withStats       bool
+	kubeQPS         float64
+	kubeBurst       int
 )
 
 // AnalyzeCmd represents the problems command
@@ -75,6 +77,8 @@ var AnalyzeCmd = &cobra.Command{
 			interactiveMode,
 			customHeaders,
 			withStats,
+			kubeQPS,
+			kubeBurst,
 		)
 		// Set after construction so NewAnalysis keeps its signature and the server
 		// and MCP callers are untouched by this change.
@@ -228,4 +232,7 @@ func init() {
 	AnalyzeCmd.Flags().StringVar(&resource, "resource", "", "Analyze a single resource in Kind/Name format (e.g. Deployment/my-app). Combine with -n to scope the namespace.")
 	// print stats
 	AnalyzeCmd.Flags().BoolVarP(&withStats, "with-stat", "s", false, "Print analysis stats (time taken per analyzer) in addition to the normal output.")
+	// client-side rate limits for the Kubernetes API
+	AnalyzeCmd.Flags().Float64Var(&kubeQPS, "kube-client-qps", 0, "Client-side QPS for the Kubernetes API server (0 keeps the client-go default of 5; negative values are ignored)")
+	AnalyzeCmd.Flags().IntVar(&kubeBurst, "kube-client-burst", 0, "Client-side burst for the Kubernetes API server (0 keeps the client-go default of 10; negative values are ignored)")
 }

@@ -655,6 +655,7 @@ func TestVerbose_NewAnalysisWithoutExplain(t *testing.T) {
 			"", "english", []string{"Pod"}, "default", "", true,
 			false, // explain
 			10, false, false, []string{}, false,
+			0, 0, // client-go default QPS and burst
 		)
 		require.NoError(t, err)
 		a.Close()
@@ -714,6 +715,7 @@ func TestVerbose_NewAnalysisWithExplain(t *testing.T) {
 			"", "english", []string{"Pod"}, "default", "", true,
 			true, // explain
 			10, false, false, []string{}, false,
+			0, 0, // client-go default QPS and burst
 		)
 		require.NoError(t, err)
 		a.Close()
@@ -1032,7 +1034,7 @@ func TestNewAnalysis_CustomHeaders(t *testing.T) {
 	})
 
 	cliHeaders := []string{"X-CLI-Header:cli-val", "Same-Header-Key:priority", "Authorization:auth-cli"}
-	a, err := NewAnalysis("noopai", "english", []string{"Pod"}, "default", "", true, true, 10, false, false, cliHeaders, false)
+	a, err := NewAnalysis("noopai", "english", []string{"Pod"}, "default", "", true, true, 10, false, false, cliHeaders, false, 0, 0)
 	require.NoError(t, err)
 	defer a.Close()
 
@@ -1055,4 +1057,35 @@ func TestNewAnalysis_CustomHeaders(t *testing.T) {
 	require.Equal(t, []string{"config-val-1"}, merged.Values("X-Config-Header-1"))
 	require.Equal(t, []string{"config-val-2"}, merged.Values("X-Config-Header-2"))
 	require.Equal(t, []string{"not-overridden"}, merged.Values("Different-Header-Key"))
+}
+
+func TestRunCustomAnalysisClientErrorReleasesSemaphore(t *testing.T) {
+	// "%zz" is an invalid URL escape, so creating the gRPC client fails.
+	invalid := map[string]interface{}{"url": "%zz", "port": "2333"}
+	viper.Set("custom_analyzers", []map[string]interface{}{
+		{"name": "first", "connection": invalid},
+		{"name": "second", "connection": invalid},
+	})
+	t.Cleanup(func() { viper.Set("custom_analyzers", nil) })
+
+	analysisObj := &Analysis{
+		MaxConcurrency: 1,
+	}
+
+	done := make(chan struct{})
+	go func() {
+		analysisObj.RunCustomAnalysis()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunCustomAnalysis deadlocked after a client creation error")
+	}
+
+	require.ElementsMatch(t, []string{
+		"Client creation error for first analyzer",
+		"Client creation error for second analyzer",
+	}, analysisObj.Errors)
 }

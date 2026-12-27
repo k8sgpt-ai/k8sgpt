@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -249,13 +250,27 @@ func LabelsIncludeAny(predefinedSelector, Labels map[string]string) bool {
 	return false
 }
 
-func FetchLatestEvent(ctx context.Context, kubernetesClient *kubernetes.Client, object v1.ObjectReference) (*v1.Event, error) {
+// FetchLatestEvent returns the most recent event of the object, or nil if there is none.
+// When reasons are given, events with any other reason are ignored.
+func FetchLatestEvent(ctx context.Context, kubernetesClient *kubernetes.Client, object v1.ObjectReference, reasons ...string) (*v1.Event, error) {
+	return fetchLatestEvent(ctx, kubernetesClient, object, "", reasons...)
+}
+
+// FetchLatestWarningEvent returns the most recent Warning for the object, or nil if there is none.
+func FetchLatestWarningEvent(ctx context.Context, kubernetesClient *kubernetes.Client, object v1.ObjectReference) (*v1.Event, error) {
+	return fetchLatestEvent(ctx, kubernetesClient, object, v1.EventTypeWarning)
+}
+
+func fetchLatestEvent(ctx context.Context, kubernetesClient *kubernetes.Client, object v1.ObjectReference, eventType string, reasons ...string) (*v1.Event, error) {
 	selector := fields.Set{
 		"involvedObject.name": object.Name,
 		"involvedObject.kind": object.Kind,
 	}
 	if object.UID != "" {
 		selector["involvedObject.uid"] = string(object.UID)
+	}
+	if eventType != "" {
+		selector["type"] = eventType
 	}
 
 	// get the list of events
@@ -270,8 +285,14 @@ func FetchLatestEvent(ctx context.Context, kubernetesClient *kubernetes.Client, 
 	// find most recent event
 	var latestEvent *v1.Event
 	for _, event := range events.Items {
+		if eventType != "" && event.Type != eventType {
+			continue
+		}
 		if event.InvolvedObject.Name != object.Name || event.InvolvedObject.Kind != object.Kind ||
 			(object.UID != "" && event.InvolvedObject.UID != object.UID) {
+			continue
+		}
+		if len(reasons) > 0 && !slices.Contains(reasons, event.Reason) {
 			continue
 		}
 		if latestEvent == nil || EventTime(&event).After(EventTime(latestEvent)) {

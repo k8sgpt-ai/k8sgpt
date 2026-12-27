@@ -97,12 +97,14 @@ func NewAnalysis(
 	interactiveMode bool,
 	httpHeaders []string,
 	withStats bool,
+	qps float64,
+	burst int,
 ) (*Analysis, error) {
 	// Get kubernetes client from viper.
 	kubecontext := viper.GetString("kubecontext")
 	kubeconfig := viper.GetString("kubeconfig")
 	verbose := viper.GetBool("verbose")
-	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
+	client, err := kubernetes.NewClient(kubecontext, kubeconfig, kubernetes.WithRateLimits(float32(qps), burst))
 	if verbose {
 		fmt.Fprintln(os.Stderr, "Debug: Checking kubernetes client initialization.")
 	}
@@ -305,6 +307,7 @@ func (a *Analysis) RunCustomAnalysis() {
 		semaphore <- struct{}{}
 		go func(analyzer custom.CustomAnalyzer, wg *sync.WaitGroup, semaphore chan struct{}) {
 			defer wg.Done()
+			defer func() { <-semaphore }()
 			canClient, err := custom.NewClient(cAnalyzer.Connection)
 			if err != nil {
 				mutex.Lock()
@@ -342,7 +345,6 @@ func (a *Analysis) RunCustomAnalysis() {
 				if verbose {
 					fmt.Fprintf(os.Stderr, "Debug: %s completed with no findings.\n", cAnalyzer.Name)
 				}
-				<-semaphore
 				return
 			}
 			if result.Kind == "" {
@@ -366,7 +368,6 @@ func (a *Analysis) RunCustomAnalysis() {
 					fmt.Fprintf(os.Stderr, "Debug: %s completed without errors.\n", cAnalyzer.Name)
 				}
 			}
-			<-semaphore
 		}(cAnalyzer, &wg, semaphore)
 	}
 	wg.Wait()
@@ -678,6 +679,13 @@ func (a *Analysis) GetAIResults(output string, anonymize bool) error {
 				sets = append(sets, failure.Sensitive)
 			}
 			mapping = sensitiveMapping(append(sets, resourceSensitive(analysis.Name))...)
+			// Numbered masks instead of the random ones: an unchanged finding
+			// must give the same prompt in every analysis, because the cache
+			// key is built from it. In capitals and with an underscore, so that
+			// a model has no reason to capitalize, translate or hyphenate them.
+			for i := range mapping {
+				mapping[i].Masked = fmt.Sprintf("MASKED_%d", i+1)
+			}
 		}
 
 		if bar != nil && verbose {

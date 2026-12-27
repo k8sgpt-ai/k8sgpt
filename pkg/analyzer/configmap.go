@@ -74,32 +74,27 @@ func (ConfigMapAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			}
 		}
 
-		// Check environment variables in init containers
-		for _, container := range pod.Spec.InitContainers {
-			for _, env := range container.EnvFrom {
-				if env.ConfigMapRef != nil {
-					markUsed(env.ConfigMapRef.Name)
+		markEnvConfigMaps := func(envFrom []v1.EnvFromSource, env []v1.EnvVar) {
+			for _, source := range envFrom {
+				if source.ConfigMapRef != nil {
+					markUsed(source.ConfigMapRef.Name)
 				}
 			}
-			for _, env := range container.Env {
-				if env.ValueFrom != nil && env.ValueFrom.ConfigMapKeyRef != nil {
-					markUsed(env.ValueFrom.ConfigMapKeyRef.Name)
+			for _, variable := range env {
+				if variable.ValueFrom != nil && variable.ValueFrom.ConfigMapKeyRef != nil {
+					markUsed(variable.ValueFrom.ConfigMapKeyRef.Name)
 				}
 			}
 		}
 
-		// Check environment variables
+		for _, container := range pod.Spec.InitContainers {
+			markEnvConfigMaps(container.EnvFrom, container.Env)
+		}
 		for _, container := range pod.Spec.Containers {
-			for _, env := range container.EnvFrom {
-				if env.ConfigMapRef != nil {
-					markUsed(env.ConfigMapRef.Name)
-				}
-			}
-			for _, env := range container.Env {
-				if env.ValueFrom != nil && env.ValueFrom.ConfigMapKeyRef != nil {
-					markUsed(env.ValueFrom.ConfigMapKeyRef.Name)
-				}
-			}
+			markEnvConfigMaps(container.EnvFrom, container.Env)
+		}
+		for _, container := range pod.Spec.EphemeralContainers {
+			markEnvConfigMaps(container.EnvFrom, container.Env)
 		}
 	}
 

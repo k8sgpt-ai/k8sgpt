@@ -45,22 +45,45 @@ func (PvcAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// Check for Pending PVCs
 		if pvc.Status.Phase == appsv1.ClaimPending {
 
-			// parse the event log and append details
+			// parse the event log and append details. While a claim is pending, the
+			// PV controller keeps sending ExternalProvisioning events, so the
+			// failure is often not the latest event of the claim. When a newer
+			// WaitForFirstConsumer follows the failure, the claim only waits for
+			// its first pod.
 			evt, err := util.FetchLatestEvent(a.Context, a.Client, appsv1.ObjectReference{
 				Kind:      kind,
 				Namespace: pvc.Namespace,
 				Name:      pvc.Name,
 				UID:       pvc.UID,
-			})
+			}, "ProvisioningFailed", "FailedBinding", "WaitForFirstConsumer")
 			if err != nil || evt == nil {
 				continue
 			}
-			if (evt.Reason == "ProvisioningFailed" || evt.Reason == "FailedBinding") && evt.Message != "" {
+			if evt.Reason != "WaitForFirstConsumer" && evt.Message != "" {
 				failures = append(failures, common.Failure{
 					Text:      evt.Message,
 					Sensitive: []common.Sensitive{},
 				})
 			}
+		}
+
+		// A bound claim turns Lost when its PersistentVolume is deleted or bound
+		// to another claim. Report it from the phase alone, since events expire
+		// while the claim stays Lost.
+		if pvc.Status.Phase == appsv1.ClaimLost {
+			failures = append(failures, common.Failure{
+				Text: fmt.Sprintf("PersistentVolumeClaim %s is in Lost state: its PersistentVolume %s no longer exists or is bound to another claim", pvc.Name, pvc.Spec.VolumeName),
+				Sensitive: []common.Sensitive{
+					{
+						Unmasked: pvc.Name,
+						Masked:   util.MaskString(pvc.Name),
+					},
+					{
+						Unmasked: pvc.Spec.VolumeName,
+						Masked:   util.MaskString(pvc.Spec.VolumeName),
+					},
+				},
+			})
 		}
 		if len(failures) > 0 {
 			preAnalysis[fmt.Sprintf("%s/%s", pvc.Namespace, pvc.Name)] = common.PreAnalysis{

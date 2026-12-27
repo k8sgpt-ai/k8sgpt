@@ -19,6 +19,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -38,18 +39,22 @@ func (ResourceClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error)
 		Kind: kind,
 		ApiVersion: schema.GroupVersion{
 			Group:   "resource.k8s.io",
-			Version: "v1beta1",
+			Version: "v1",
 		},
 		OpenapiSchema: a.OpenapiSchema,
 	}
 
-	client := a.Client.GetClient().ResourceV1beta1()
+	client := a.Client.GetClient().ResourceV1()
 
 	// DeviceClass is cluster-scoped. Do not apply claim name or label selectors
 	// here: they limit which claims are analyzed, but must not hide a referenced
 	// DeviceClass and turn it into a false missing-reference finding.
 	deviceClasses, err := client.DeviceClasses().List(a.Context, metav1.ListOptions{})
 	if err != nil {
+		// Clusters older than 1.34 serve DRA only at a beta version.
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("the cluster does not serve resource.k8s.io/v1, this analyzer needs Kubernetes 1.34 or newer: %w", err)
+		}
 		return nil, err
 	}
 
@@ -68,7 +73,7 @@ func (ResourceClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error)
 		var failures []common.Failure
 		reportedDeviceClasses := make(map[string]struct{})
 
-		// A request names its DeviceClass either directly or, when it uses a
+		// A request names its DeviceClass either in exactly or, when it uses a
 		// prioritized list (firstAvailable), in each of its subrequests.
 		type deviceClassReference struct {
 			name  string
@@ -76,10 +81,12 @@ func (ResourceClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error)
 		}
 		var references []deviceClassReference
 		for _, request := range claim.Spec.Devices.Requests {
-			references = append(references, deviceClassReference{
-				name:  request.DeviceClassName,
-				field: "spec.devices.requests.deviceClassName",
-			})
+			if request.Exactly != nil {
+				references = append(references, deviceClassReference{
+					name:  request.Exactly.DeviceClassName,
+					field: "spec.devices.requests.exactly.deviceClassName",
+				})
+			}
 			for _, subRequest := range request.FirstAvailable {
 				references = append(references, deviceClassReference{
 					name:  subRequest.DeviceClassName,

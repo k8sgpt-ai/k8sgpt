@@ -14,8 +14,6 @@ limitations under the License.
 package kyverno
 
 import (
-	"os"
-
 	"github.com/fatih/color"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
@@ -47,29 +45,15 @@ func (k *Kyverno) OwnsAnalyzer(analyzer string) bool {
 }
 
 func (k *Kyverno) isDeployed() bool {
-	// check if wgpolicyk8s apigroup is available as a marker if new policy resource available is installed on the cluster
+	// Check whether Kyverno's API group is available on the cluster.
 	kubecontext := viper.GetString("kubecontext")
 	kubeconfig := viper.GetString("kubeconfig")
 	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
 	if err != nil {
-		// TODO: better error handling
 		color.Red("Error initialising kubernetes client: %v", err)
-		os.Exit(1)
+		return false
 	}
-	groups, _, err := client.Client.Discovery().ServerGroupsAndResources()
-	if err != nil {
-		// TODO: better error handling
-		color.Red("Error initialising discovery client: %v", err)
-		os.Exit(1)
-	}
-
-	for _, group := range groups {
-		if group.Name == "kyverno.io" {
-			return true
-		}
-	}
-
-	return false
+	return kubernetes.HasAPIGroup(client.Client.Discovery(), "kyverno.io")
 }
 
 func (k *Kyverno) isFilterActive() bool {

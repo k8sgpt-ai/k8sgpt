@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -34,7 +35,7 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 		expectations []string
 	}{
 		{
-			name: "PV1 and PVC5 report failures",
+			name: "PVC1, PVC3 and PVC5 report failures",
 			config: common.Analyzer{
 				Client: &kubernetes.Client{
 					Client: fake.NewSimpleClientset(
@@ -103,7 +104,7 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 								Namespace: "default",
 							},
 							Status: appsv1.PersistentVolumeClaimStatus{
-								// Won't contribute to failures.
+								// A Lost claim is reported without any event.
 								Phase: appsv1.ClaimLost,
 							},
 						},
@@ -134,6 +135,7 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 			},
 			expectations: []string{
 				"default/PVC1",
+				"default/PVC3",
 				"default/PVC5",
 			},
 		},
@@ -285,6 +287,78 @@ func TestPersistentVolumeClaimAnalyzer(t *testing.T) {
 	}
 }
 
+func TestPvcAnalyzerLatestRelevantEvent(t *testing.T) {
+	pvc := &appsv1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "default", UID: "pvc-uid"},
+		Status:     appsv1.PersistentVolumeClaimStatus{Phase: appsv1.ClaimPending},
+	}
+	event := func(eventType, reason, message string, second int64) *appsv1.Event {
+		return &appsv1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: message, Namespace: pvc.Namespace},
+			InvolvedObject: appsv1.ObjectReference{
+				Kind: "PersistentVolumeClaim", Namespace: pvc.Namespace, Name: pvc.Name, UID: pvc.UID,
+			},
+			Type:          eventType,
+			Reason:        reason,
+			Message:       message,
+			LastTimestamp: metav1.Unix(second, 0),
+		}
+	}
+
+	tests := []struct {
+		name   string
+		events []runtime.Object
+		want   []string
+	}{
+		{
+			name: "failure behind newer normal events",
+			events: []runtime.Object{
+				event(appsv1.EventTypeWarning, "ProvisioningFailed", "first-failure", 1),
+				event(appsv1.EventTypeWarning, "ProvisioningFailed", "second-failure", 2),
+				event(appsv1.EventTypeNormal, "Provisioning", "provisioning", 3),
+				event(appsv1.EventTypeNormal, "ExternalProvisioning", "waiting", 4),
+			},
+			want: []string{"second-failure"},
+		},
+		{
+			name: "resolved failure, now waiting for the first pod",
+			events: []runtime.Object{
+				event(appsv1.EventTypeWarning, "ProvisioningFailed", "storage-class-not-found", 1),
+				event(appsv1.EventTypeNormal, "WaitForFirstConsumer", "waiting-for-first-consumer", 2),
+			},
+		},
+		{
+			name: "failure after waiting for the first pod",
+			events: []runtime.Object{
+				event(appsv1.EventTypeNormal, "WaitForFirstConsumer", "waiting-for-first-consumer", 1),
+				event(appsv1.EventTypeWarning, "ProvisioningFailed", "failure", 2),
+				event(appsv1.EventTypeNormal, "ExternalProvisioning", "waiting", 3),
+			},
+			want: []string{"failure"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := PvcAnalyzer{}.Analyze(common.Analyzer{
+				Client: &kubernetes.Client{
+					Client: fake.NewSimpleClientset(append([]runtime.Object{pvc}, tt.events...)...),
+				},
+				Context:   context.Background(),
+				Namespace: pvc.Namespace,
+			})
+			require.NoError(t, err)
+
+			var got []string
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestPvcAnalyzerLabelSelectorFiltering(t *testing.T) {
 	config := common.Analyzer{
 		Client: &kubernetes.Client{
@@ -378,4 +452,35 @@ func TestPersistentVolumeClaimAnalyzer_FailedBinding(t *testing.T) {
 	require.Equal(t, 1, len(results))
 	require.Equal(t, "default/pvc-unbound", results[0].Name)
 	require.Equal(t, "no persistent volumes available for this claim and no storage class is set", results[0].Error[0].Text)
+}
+
+func TestPersistentVolumeClaimAnalyzerReportsLostClaim(t *testing.T) {
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: fake.NewSimpleClientset(
+				&appsv1.PersistentVolumeClaim{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "data-db-0",
+						Namespace: "default",
+					},
+					Spec: appsv1.PersistentVolumeClaimSpec{
+						VolumeName: "pv-data-db-0",
+					},
+					Status: appsv1.PersistentVolumeClaimStatus{
+						Phase: appsv1.ClaimLost,
+					},
+				},
+			),
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	pvcAnalyzer := PvcAnalyzer{}
+	results, err := pvcAnalyzer.Analyze(config)
+	require.NoError(t, err)
+	require.Equal(t, 1, len(results))
+	require.Equal(t, "default/data-db-0", results[0].Name)
+	require.Equal(t, 1, len(results[0].Error))
+	require.Equal(t, "PersistentVolumeClaim data-db-0 is in Lost state: its PersistentVolume pv-data-db-0 no longer exists or is bound to another claim", results[0].Error[0].Text)
 }

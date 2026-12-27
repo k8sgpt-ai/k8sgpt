@@ -21,6 +21,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/magiconair/properties/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -1283,6 +1284,53 @@ func TestHPAAnalyzerScalingLimitedTooManyReplicasReported(t *testing.T) {
 	assert.Equal(t, len(analysisResults), 1)
 	assert.Equal(t, len(analysisResults[0].Error), 1)
 	assert.Equal(t, analysisResults[0].Error[0].Text, "the desired replica count is more than the maximum replica count")
+}
+
+func TestHPAAnalyzerScaledToZeroFalseNotReported(t *testing.T) {
+	// The HPA controller sets ScaledToZero on every rescale when the
+	// HPAScaleToZero feature gate is on, which is the default since
+	// Kubernetes 1.37. False with reason NotScaledToZero is the normal state.
+	notScaledToZero := autoscalingv2.HorizontalPodAutoscalerCondition{
+		Type:    autoscalingv2.ScaledToZero,
+		Status:  corev1.ConditionFalse,
+		Reason:  "NotScaledToZero",
+		Message: "the HPA controller did not scale the workload to zero",
+	}
+	tests := []struct {
+		name       string
+		conditions []autoscalingv2.HorizontalPodAutoscalerCondition
+		want       map[string][]string
+	}{
+		{
+			name: "healthy HPA after a rescale",
+			conditions: []autoscalingv2.HorizontalPodAutoscalerCondition{
+				{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionTrue, Reason: "SucceededRescale"},
+				{Type: autoscalingv2.ScalingActive, Status: corev1.ConditionTrue, Reason: "ValidMetricFound"},
+				notScaledToZero,
+			},
+			want: map[string][]string{},
+		},
+		{
+			name: "other False condition still reported",
+			conditions: []autoscalingv2.HorizontalPodAutoscalerCondition{
+				{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionTrue, Reason: "SucceededRescale"},
+				{Type: autoscalingv2.ScalingActive, Status: corev1.ConditionFalse, Reason: "FailedGetResourceMetric", Message: "the HPA was unable to compute the replica count"},
+				notScaledToZero,
+			},
+			want: map[string][]string{"default/example": {"the HPA was unable to compute the replica count"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hpa := hpaLookupFixture("example", "Deployment", "target", false)
+			hpa.Status.Conditions = tt.conditions
+			client := fake.NewSimpleClientset(hpa, &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default"},
+				Spec:       appsv1.DeploymentSpec{Template: hpaTargetTemplate(true)},
+			})
+			require.Equal(t, tt.want, hpaLookupFailures(t, client))
+		})
+	}
 }
 
 func TestHPAAnalyzerUnsupportedScaleTargetRefReportedOnce(t *testing.T) {

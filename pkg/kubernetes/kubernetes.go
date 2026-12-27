@@ -72,7 +72,23 @@ func (c *Client) GetDynamicClient() dynamic.Interface {
 	return c.DynamicClient
 }
 
-func NewClient(kubecontext string, kubeconfig string) (*Client, error) {
+// Option adjusts the REST config before the clients are built.
+type Option func(*rest.Config)
+
+// WithRateLimits sets the client-side QPS and burst. client-go defaults to 5
+// and 10, which throttles analyzers that fetch many objects or pod logs.
+func WithRateLimits(qps float32, burst int) Option {
+	return func(config *rest.Config) {
+		if qps > 0 {
+			config.QPS = qps
+		}
+		if burst > 0 {
+			config.Burst = burst
+		}
+	}
+}
+
+func NewClient(kubecontext string, kubeconfig string, opts ...Option) (*Client, error) {
 	var config *rest.Config
 	config, err := rest.InClusterConfig()
 	if kubeconfig != "" || err != nil {
@@ -93,6 +109,10 @@ func NewClient(kubecontext string, kubeconfig string) (*Client, error) {
 			return nil, err
 		}
 	}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	clientSet, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return nil, err
