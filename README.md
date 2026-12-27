@@ -580,13 +580,13 @@ Error: HorizontalPodAutoscaler uses StatefulSet/fake-deployment as ScaleTargetRe
 2. Payload sent to the AI backend:
 
 ```bash
-Error: HorizontalPodAutoscaler uses StatefulSet/tGLcCRcHa1Ce5Rs as ScaleTargetRef which does not exist.
+Error: HorizontalPodAutoscaler uses StatefulSet/MASKED_1 as ScaleTargetRef which does not exist.
 ```
 
 3. Payload returned by the AI:
 
 ```bash
-The Kubernetes system is trying to scale a StatefulSet named tGLcCRcHa1Ce5Rs using the HorizontalPodAutoscaler, but it cannot find the StatefulSet. The solution is to verify that the StatefulSet name is spelled correctly and exists in the same namespace as the HorizontalPodAutoscaler.
+The Kubernetes system is trying to scale a StatefulSet named MASKED_1 using the HorizontalPodAutoscaler, but it cannot find the StatefulSet. The solution is to verify that the StatefulSet name is spelled correctly and exists in the same namespace as the HorizontalPodAutoscaler.
 ```
 
 4. Payload returned to the user:

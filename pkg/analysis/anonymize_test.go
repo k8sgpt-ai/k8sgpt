@@ -15,11 +15,13 @@ package analysis
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/ai"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/cache"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,10 +30,12 @@ import (
 type recordingAIClient struct {
 	ai.NoOpAIClient
 	prompt string
+	calls  int
 }
 
 func (c *recordingAIClient) GetCompletion(ctx context.Context, prompt string) (string, error) {
 	c.prompt = prompt
+	c.calls++
 	return c.NoOpAIClient.GetCompletion(ctx, prompt)
 }
 
@@ -258,5 +262,67 @@ func TestResourceSensitive(t *testing.T) {
 				require.NotEqual(t, want, sensitive[i].Masked)
 			}
 		})
+	}
+}
+
+// memoryCache keeps the answers in a map, so that a test leaves no files behind.
+type memoryCache struct {
+	cache.FileBasedCache
+	answers map[string]string
+}
+
+func (c *memoryCache) Exists(key string) bool {
+	_, ok := c.answers[key]
+	return ok
+}
+
+func (c *memoryCache) Load(key string) (string, error) { return c.answers[key], nil }
+
+func (c *memoryCache) Store(key string, data string) error {
+	c.answers[key] = data
+	return nil
+}
+
+func (c *memoryCache) IsCacheDisabled() bool { return false }
+
+// The analyzers make new random masks in every analysis. An unchanged finding
+// must still be answered from the cache, and the answer must show real names.
+func TestGetAIResultsUsesCacheWithAnonymize(t *testing.T) {
+	client := &recordingAIClient{}
+	answers := &memoryCache{answers: map[string]string{}}
+	analyze := func() string {
+		a := Analysis{
+			AIClient: client,
+			Cache:    answers,
+			Results: []common.Result{
+				{
+					Kind: "Service",
+					Name: "shop/web",
+					Error: []common.Failure{
+						{
+							Text: "Service has no endpoints, expected label app=frontend",
+							Sensitive: []common.Sensitive{
+								{Unmasked: "app", Masked: util.MaskString("app")},
+								{Unmasked: "frontend", Masked: util.MaskString("frontend")},
+							},
+						},
+					},
+				},
+			},
+		}
+		require.NoError(t, a.GetAIResults("json", true))
+		return a.Results[0].Details
+	}
+
+	first := analyze()
+	require.Contains(t, first, "app=frontend")
+	require.Equal(t, first, analyze())
+	require.Equal(t, 1, client.calls, "the second analysis asked the AI provider again")
+
+	require.Len(t, answers.answers, 1)
+	for _, answer := range answers.answers {
+		stored, err := base64.StdEncoding.DecodeString(answer)
+		require.NoError(t, err)
+		require.NotContains(t, string(stored), "frontend", "real name in the cache despite --anonymize")
 	}
 }
