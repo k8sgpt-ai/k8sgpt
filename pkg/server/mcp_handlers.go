@@ -502,7 +502,10 @@ func (s *K8sGptMCPServer) handleAddFilters(ctx context.Context, request mcp.Call
 
 	var invalidFilters []string
 	for _, filter := range req.Filters {
-		if !contains(availableFilters, filter) && !contains(invalidFilters, filter) {
+		// ListFilters leaves out integrations that are not active, and adding one of
+		// their filters is the only way for an MCP client to activate them.
+		_, err := integration.NewIntegration().AnalyzerByIntegration(filter)
+		if err != nil && !contains(availableFilters, filter) && !contains(invalidFilters, filter) {
 			invalidFilters = append(invalidFilters, filter)
 		}
 	}
