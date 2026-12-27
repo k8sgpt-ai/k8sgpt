@@ -206,3 +206,44 @@ func TestAnalyzePodSecurityContextsReportsPrivilegedInitContainers(t *testing.T)
 		assert.Equal(t, "Init container setup in pod web is running as privileged which poses security risks", results[0].Error[0].Text)
 	}
 }
+
+func TestAnalyzePodSecurityContextsEmptyContextIsReported(t *testing.T) {
+	empty := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "empty-context", Namespace: "default"},
+		Spec: v1.PodSpec{
+			SecurityContext: &v1.PodSecurityContext{},
+			Containers:      []v1.Container{{Name: "app"}},
+		},
+	}
+	nonRoot := true
+	defined := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "defined-context", Namespace: "default"},
+		Spec: v1.PodSpec{
+			SecurityContext: &v1.PodSecurityContext{RunAsNonRoot: &nonRoot},
+			Containers:      []v1.Container{{Name: "app"}},
+		},
+	}
+	containerDefined := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "container-context", Namespace: "default"},
+		Spec: v1.PodSpec{
+			SecurityContext: &v1.PodSecurityContext{},
+			Containers: []v1.Container{{
+				Name:            "app",
+				SecurityContext: &v1.SecurityContext{RunAsNonRoot: &nonRoot},
+			}},
+		},
+	}
+	a := common.Analyzer{
+		Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(empty, defined, containerDefined)},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	results, err := analyzePodSecurityContexts(a)
+	assert.NoError(t, err)
+	if assert.Len(t, results, 1) {
+		assert.Equal(t, "Security/Pod", results[0].Kind)
+		assert.Equal(t, "default/empty-context", results[0].Name)
+		assert.Equal(t, "Pod empty-context does not have a security context defined which may pose security risks", results[0].Error[0].Text)
+	}
+}

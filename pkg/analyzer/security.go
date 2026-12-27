@@ -15,6 +15,8 @@ package analyzer
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	v1 "k8s.io/api/core/v1"
@@ -178,8 +180,16 @@ func analyzePodSecurityContexts(a common.Analyzer) ([]common.Result, error) {
 			hasPrivilegedContainer = true
 		}
 
-		// Only check for missing security context if no privileged containers found
-		if !hasPrivilegedContainer && pod.Spec.SecurityContext == nil {
+		// Only check for missing security context if no privileged containers found.
+		// The API server stores an empty PodSecurityContext rather than nil when
+		// the manifest omits it, so an empty struct means no context is defined.
+		// Most fields only exist on the container, so a pod whose containers
+		// carry their own security context does have one defined.
+		podContext := pod.Spec.SecurityContext != nil && !reflect.ValueOf(*pod.Spec.SecurityContext).IsZero()
+		containerContext := slices.ContainsFunc(pod.Spec.Containers, func(c v1.Container) bool {
+			return c.SecurityContext != nil
+		})
+		if !hasPrivilegedContainer && !podContext && !containerContext {
 			failures = append(failures, common.Failure{
 				Text:      fmt.Sprintf("Pod %s does not have a security context defined which may pose security risks", pod.Name),
 				Sensitive: []common.Sensitive{},
