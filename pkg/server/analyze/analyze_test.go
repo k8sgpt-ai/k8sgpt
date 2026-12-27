@@ -122,3 +122,67 @@ func TestHandlerAnalyzeEmptyClusterIsOK(t *testing.T) {
 	require.Equal(t, int32(0), resp.Problems)
 	require.Empty(t, resp.Results)
 }
+
+func TestHandlerAnalyzeAppliesRateLimits(t *testing.T) {
+	tests := []struct {
+		name      string
+		kubeQPS   float64
+		kubeBurst int
+		wantQPS   float32
+		wantBurst int
+	}{
+		{
+			name:      "positive values override client-go defaults",
+			kubeQPS:   50,
+			kubeBurst: 100,
+			wantQPS:   50,
+			wantBurst: 100,
+		},
+		{
+			name:      "zero keeps client-go defaults",
+			kubeQPS:   0,
+			kubeBurst: 0,
+			wantQPS:   5,
+			wantBurst: 10,
+		},
+		{
+			name:      "negative values are ignored",
+			kubeQPS:   -1,
+			kubeBurst: -5,
+			wantQPS:   5,
+			wantBurst: 10,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotConfig *rest.Config
+			patches := gomonkey.ApplyFunc(kubernetes.NewClient, func(kubecontext, kubeconfig string, opts ...kubernetes.Option) (*kubernetes.Client, error) {
+				cfg := &rest.Config{Host: "fake-server", QPS: 5, Burst: 10}
+				for _, opt := range opts {
+					opt(cfg)
+				}
+				gotConfig = cfg
+				return &kubernetes.Client{
+					Client: fake.NewSimpleClientset(),
+					Config: cfg,
+				}, nil
+			})
+			defer patches.Reset()
+
+			viper.Set("verbose", false)
+			viper.Set("custom_analyzers", []interface{}{})
+
+			h := &Handler{
+				KubeQPS:   tt.kubeQPS,
+				KubeBurst: tt.kubeBurst,
+			}
+			resp, err := h.Analyze(context.Background(), &schemav1.AnalyzeRequest{})
+			require.NoError(t, err)
+			require.Equal(t, "OK", resp.Status)
+			require.NotNil(t, gotConfig)
+			require.Equal(t, tt.wantQPS, gotConfig.QPS)
+			require.Equal(t, tt.wantBurst, gotConfig.Burst)
+		})
+	}
+}
