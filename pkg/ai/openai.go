@@ -137,7 +137,7 @@ func (c *OpenAIClient) GetCompletion(ctx context.Context, prompt string) (string
 		return "", errors.New("no completion choices returned from the AI provider")
 	}
 	if strings.TrimSpace(resp.Choices[0].Message.Content) == "" {
-		return "", fmt.Errorf("received an empty completion from the AI provider (finish reason: %v)", resp.Choices[0].FinishReason)
+		return "", fmt.Errorf("%w (finish reason: %v)", ErrEmptyCompletion, resp.Choices[0].FinishReason)
 	}
 	return resp.Choices[0].Message.Content, nil
 }

@@ -706,6 +706,11 @@ func (a *Analysis) GetAIResults(output string, anonymize bool) error {
 			promptTemplate = prompt
 		}
 		result, err := a.getAIResultForSanitizedFailures(texts, promptTemplate)
+		if errors.Is(err, ai.ErrEmptyCompletion) {
+			// One blank answer must not hide the other findings: report it and go on.
+			a.Errors = append(a.Errors, fmt.Sprintf("[%s %s] %v", analysis.Kind, analysis.Name, err))
+			result, err = "", nil
+		}
 		if err != nil {
 			// FIXME: can we avoid checking if output is json multiple times?
 			//   maybe implement the progress bar better?
