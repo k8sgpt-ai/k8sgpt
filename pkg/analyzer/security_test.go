@@ -20,6 +20,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -245,5 +246,116 @@ func TestAnalyzePodSecurityContextsEmptyContextIsReported(t *testing.T) {
 		assert.Equal(t, "Security/Pod", results[0].Kind)
 		assert.Equal(t, "default/empty-context", results[0].Name)
 		assert.Equal(t, "Pod empty-context does not have a security context defined which may pose security risks", results[0].Error[0].Text)
+	}
+}
+
+func TestSecurityAnalyzerEphemeralContainers(t *testing.T) {
+	privileged := &v1.SecurityContext{Privileged: boolPtr(true)}
+	podContext := &v1.PodSecurityContext{RunAsNonRoot: boolPtr(true)}
+	running := v1.ContainerStatus{Name: "debugger", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+	terminated := v1.ContainerStatus{Name: "debugger", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{}}}
+	const wantDebugger = "Ephemeral container debugger in pod web is running as privileged"
+
+	for _, tc := range []struct {
+		name                 string
+		pod                  *v1.PodSecurityContext
+		app, init, ephemeral *v1.SecurityContext
+		statuses             []v1.ContainerStatus
+		want                 string
+	}{
+		{
+			name:      "privileged ephemeral container",
+			pod:       podContext,
+			ephemeral: privileged,
+			statuses:  []v1.ContainerStatus{running},
+			want:      wantDebugger,
+		},
+		{
+			name:      "privileged ephemeral container takes precedence over missing pod security context",
+			ephemeral: privileged,
+			statuses:  []v1.ContainerStatus{running},
+			want:      wantDebugger,
+		},
+		{
+			name:      "privileged ephemeral container without status yet",
+			pod:       podContext,
+			ephemeral: privileged,
+			want:      wantDebugger,
+		},
+		{
+			name:      "terminated ephemeral container",
+			pod:       podContext,
+			ephemeral: privileged,
+			statuses:  []v1.ContainerStatus{terminated},
+		},
+		{
+			name:      "privileged explicitly disabled",
+			pod:       podContext,
+			ephemeral: &v1.SecurityContext{Privileged: boolPtr(false)},
+		},
+		{
+			name:      "privileged unset",
+			pod:       podContext,
+			ephemeral: &v1.SecurityContext{},
+		},
+		{
+			name: "no ephemeral security context",
+			pod:  podContext,
+		},
+		{
+			name: "missing pod security context without a privileged container",
+			want: "Pod web does not have a security context defined",
+		},
+		{
+			name:      "app container still takes precedence",
+			pod:       podContext,
+			app:       privileged,
+			ephemeral: privileged,
+			want:      "Container app in pod web is running as privileged",
+		},
+		{
+			name:      "init container still takes precedence",
+			pod:       podContext,
+			init:      privileged,
+			ephemeral: privileged,
+			want:      "Init container setup in pod web is running as privileged",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+				Spec: v1.PodSpec{
+					SecurityContext: tc.pod,
+					Containers:      []v1.Container{{Name: "app", SecurityContext: tc.app}},
+					InitContainers:  []v1.Container{{Name: "setup", SecurityContext: tc.init}},
+					EphemeralContainers: []v1.EphemeralContainer{{
+						EphemeralContainerCommon: v1.EphemeralContainerCommon{
+							Name:            "debugger",
+							SecurityContext: tc.ephemeral,
+						},
+					}},
+				},
+				Status: v1.PodStatus{
+					Phase:                      v1.PodRunning,
+					EphemeralContainerStatuses: tc.statuses,
+				},
+			}
+
+			results, err := (SecurityAnalyzer{}).Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(pod)},
+				Context:   t.Context(),
+				Namespace: pod.Namespace,
+			})
+			require.NoError(t, err)
+			if tc.want == "" {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			require.Equal(t, "Security/Pod", results[0].Kind)
+			require.Equal(t, "default/web", results[0].Name)
+			require.Len(t, results[0].Error, 1)
+			require.Contains(t, results[0].Error[0].Text, tc.want)
+		})
 	}
 }
