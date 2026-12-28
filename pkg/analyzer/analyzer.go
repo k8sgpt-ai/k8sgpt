@@ -72,11 +72,17 @@ var additionalAnalyzerMap = map[string]common.IAnalyzer{
 	"DNS":                       DNSAnalyzer{},
 }
 
-func ListFilters() ([]string, []string, []string) {
+// CoreFilters lists the analyzers that run when no filters are active.
+func CoreFilters() []string {
 	coreKeys := make([]string, 0, len(coreAnalyzerMap))
 	for k := range coreAnalyzerMap {
 		coreKeys = append(coreKeys, k)
 	}
+	return coreKeys
+}
+
+func ListFilters() ([]string, []string, []string) {
+	coreKeys := CoreFilters()
 
 	additionalKeys := make([]string, 0, len(additionalAnalyzerMap))
 	for k := range additionalAnalyzerMap {

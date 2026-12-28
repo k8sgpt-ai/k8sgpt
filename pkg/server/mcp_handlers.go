@@ -23,8 +23,8 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/analyzer"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/integration"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/spf13/viper"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -461,7 +461,7 @@ func (s *K8sGptMCPServer) handleGetLogs(ctx context.Context, request mcp.CallToo
 // handleListFilters lists available and active filters
 func (s *K8sGptMCPServer) handleListFilters(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	coreFilters, additionalFilters, integrationFilters := analyzer.ListFilters()
-	active := viper.GetStringSlice("active_filters")
+	active := settings.GetStringSlice("active_filters")
 
 	result := map[string]interface{}{
 		"coreFilters":        coreFilters,
@@ -511,22 +511,21 @@ func (s *K8sGptMCPServer) handleAddFilters(ctx context.Context, request mcp.Call
 		return mcp.NewToolResultErrorf("Filter %s does not exist. Please use list-filters to view available filters", strings.Join(invalidFilters, ", ")), nil
 	}
 
-	activeFilters := viper.GetStringSlice("active_filters")
-	// No active filters means the core analyzers run, so start from them.
-	if len(activeFilters) == 0 {
-		activeFilters = coreFilters
-	}
 	addedFilters := []string{}
-	
-	for _, filter := range req.Filters {
-		if !contains(activeFilters, filter) {
-			activeFilters = append(activeFilters, filter)
-			addedFilters = append(addedFilters, filter)
+	err := settings.UpdateStringSlice("active_filters", func(activeFilters []string) []string {
+		// No active filters means the core analyzers run, so start from them.
+		if len(activeFilters) == 0 {
+			activeFilters = coreFilters
 		}
-	}
-
-	viper.Set("active_filters", activeFilters)
-	if err := viper.WriteConfig(); err != nil {
+		for _, filter := range req.Filters {
+			if !contains(activeFilters, filter) {
+				activeFilters = append(activeFilters, filter)
+				addedFilters = append(addedFilters, filter)
+			}
+		}
+		return activeFilters
+	})
+	if err != nil {
 		return mcp.NewToolResultErrorf("Failed to save configuration: %v", err), nil
 	}
 
@@ -556,23 +555,22 @@ func (s *K8sGptMCPServer) handleRemoveFilters(ctx context.Context, request mcp.C
 		}
 	}
 
-	activeFilters := viper.GetStringSlice("active_filters")
-	if len(activeFilters) == 0 {
-		activeFilters, _, _ = analyzer.ListFilters()
-	}
-	newFilters := []string{}
 	removedFilters := []string{}
-	
-	for _, filter := range activeFilters {
-		if !contains(req.Filters, filter) {
-			newFilters = append(newFilters, filter)
-		} else {
-			removedFilters = append(removedFilters, filter)
+	err := settings.UpdateStringSlice("active_filters", func(activeFilters []string) []string {
+		if len(activeFilters) == 0 {
+			activeFilters = analyzer.CoreFilters()
 		}
-	}
-
-	viper.Set("active_filters", newFilters)
-	if err := viper.WriteConfig(); err != nil {
+		newFilters := []string{}
+		for _, filter := range activeFilters {
+			if !contains(req.Filters, filter) {
+				newFilters = append(newFilters, filter)
+			} else {
+				removedFilters = append(removedFilters, filter)
+			}
+		}
+		return newFilters
+	})
+	if err != nil {
 		return mcp.NewToolResultErrorf("Failed to save configuration: %v", err), nil
 	}
 

@@ -24,9 +24,9 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/analysis"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/server/config"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/spf13/viper"
 	"go.uber.org/zap"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -453,7 +453,7 @@ func (s *K8sGptMCPServer) handleAnalyze(ctx context.Context, request mcp.CallToo
 
 	// Get stored filters if not specified
 	if len(req.Filters) == 0 {
-		req.Filters = viper.GetStringSlice("active_filters")
+		req.Filters = settings.GetStringSlice("active_filters")
 	}
 
 	// Validate MaxConcurrency to prevent excessive memory allocation
@@ -739,7 +739,7 @@ func (s *K8sGptMCPServer) getNamespacesResource(ctx context.Context, request mcp
 }
 
 func (s *K8sGptMCPServer) getActiveFiltersResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
-	activeFilters := viper.GetStringSlice("active_filters")
+	activeFilters := settings.GetStringSlice("active_filters")
 
 	data, err := json.Marshal(map[string]interface{}{
 		"activeFilters": activeFilters,
