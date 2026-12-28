@@ -25,11 +25,13 @@ import (
 type SecurityAnalyzer struct{}
 
 func (SecurityAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
-	kind := "Security"
-
-	AnalyzerErrorsMetric.DeletePartialMatch(map[string]string{
-		"analyzer_name": kind,
-	})
+	// The gauge is set per sub-analyzer, so clear each of those names. Otherwise
+	// a resource that was fixed or deleted keeps its last value.
+	for _, kind := range []string{"Security/ServiceAccount", "Security/RoleBinding", "Security/Pod"} {
+		AnalyzerErrorsMetric.DeletePartialMatch(map[string]string{
+			"analyzer_name": kind,
+		})
+	}
 
 	var results []common.Result
 
