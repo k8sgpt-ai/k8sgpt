@@ -158,15 +158,17 @@ func TestHPAAnalyzerTargetLookupDoesNotDiscardOtherFindings(t *testing.T) {
 	}, hpaLookupFailures(t, client))
 }
 
-func TestHPAAnalyzerUnsupportedTargetDoesNotLookUpWorkloads(t *testing.T) {
+// The HPA controller also scales other kinds with a /scale subresource, so only
+// its own conditions are reported for them.
+func TestHPAAnalyzerOtherTargetKindIsNotLookedUp(t *testing.T) {
 	for _, unhealthy := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unhealthy=%t", unhealthy), func(t *testing.T) {
-			client := fake.NewSimpleClientset(hpaLookupFixture("example", "CustomScale", "target", unhealthy))
-			want := []string{"HorizontalPodAutoscaler uses CustomScale as ScaleTargetRef which is not an option."}
+			client := fake.NewSimpleClientset(hpaLookupFixture("example", "Rollout", "target", unhealthy))
+			var want []string
 			if unhealthy {
 				want = append(want, "scaling is unavailable")
 			}
-			require.ElementsMatch(t, want, hpaLookupFailures(t, client)["default/example"])
+			require.Equal(t, want, hpaLookupFailures(t, client)["default/example"])
 			for _, action := range client.Actions() {
 				require.NotEqual(t, "get", action.GetVerb())
 			}

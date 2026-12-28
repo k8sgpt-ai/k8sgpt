@@ -58,6 +58,11 @@ func withConditions(so kedaSchema.ScaledObject, conditions ...kedaSchema.Conditi
 	return so
 }
 
+func withTargetKind(so kedaSchema.ScaledObject, kind string) kedaSchema.ScaledObject {
+	so.Spec.ScaleTargetRef.Kind = kind
+	return so
+}
+
 func int32Ptr(v int32) *int32 { return &v }
 
 func analyzeScaledObjects(t *testing.T, items []kedaSchema.ScaledObject, objects ...runtime.Object) []common.Result {
@@ -227,6 +232,23 @@ func TestScaledObjectStatusChecks(t *testing.T) {
 			},
 		},
 		{
+			name: "a target that is not looked up is not reported",
+			so:   withTargetKind(cpuScaledObject("example", "default"), "Rollout"),
+			want: nil,
+		},
+		{
+			name: "ready false on a target that is not looked up is reported",
+			so: withTargetKind(withConditions(cpuScaledObject("missing", "default"), kedaSchema.Condition{
+				Type:    kedaSchema.ConditionReady,
+				Status:  metav1.ConditionFalse,
+				Reason:  "ScaledObjectCheckFailed",
+				Message: "ScaledObject doesn't have correct scaleTargetRef specification",
+			}), "Rollout"),
+			want: []string{
+				"ScaledObject default/missing is not ready (ScaledObjectCheckFailed): ScaledObject doesn't have correct scaleTargetRef specification",
+			},
+		},
+		{
 			name: "min replicas greater than max replicas is reported",
 			so: func() kedaSchema.ScaledObject {
 				so := cpuScaledObject("example", "default")
@@ -284,7 +306,7 @@ func TestScaledObjectStatusFailuresMaskNames(t *testing.T) {
 	})
 	so.Spec.ScaleTargetRef.Name = "consumer"
 
-	failures := scaledObjectStatusFailures(so, true, kubernetes.K8sApiReference{})
+	failures := scaledObjectStatusFailures(so, false, kubernetes.K8sApiReference{})
 	assert.Len(t, failures, 1)
 
 	var unmasked []string
