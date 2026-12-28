@@ -96,9 +96,9 @@ func TestAzureOpenAI_RetriesWithoutSamplingParamsWhenRejected(t *testing.T) {
 	assert.NotContains(t, bodies[1], "top_p")
 }
 
-// azureRejectingServer answers 400 for every request carrying a field in
-// rejected and 200 otherwise, and records the request bodies.
-func azureRejectingServer(t *testing.T, rejected string, bodies *[]map[string]any) *httptest.Server {
+// azureRejectingServer answers 400 with apiError for every request carrying the
+// field rejected and 200 otherwise, and records the request bodies.
+func azureRejectingServer(t *testing.T, rejected string, apiError map[string]any, bodies *[]map[string]any) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
@@ -109,9 +109,7 @@ func azureRejectingServer(t *testing.T, rejected string, bodies *[]map[string]an
 		w.Header().Set("Content-Type", "application/json")
 		if _, ok := body[rejected]; ok {
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": map[string]any{"message": "Unsupported parameter: '" + rejected + "'", "type": "invalid_request_error", "param": rejected},
-			})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": apiError})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -125,24 +123,34 @@ func azureRejectingServer(t *testing.T, rejected string, bodies *[]map[string]an
 }
 
 func TestAzureOpenAI_RetriesWithMaxTokensWhenMaxCompletionTokensRejected(t *testing.T) {
-	var bodies []map[string]any
-	server := azureRejectingServer(t, "max_completion_tokens", &bodies)
+	tests := map[string]map[string]any{
+		"param names the field": {"message": "Unsupported parameter: 'max_completion_tokens'", "type": "invalid_request_error", "param": "max_completion_tokens"},
+		// The answer of an api-version older than 2024-09-01-preview, such as
+		// 2023-05-15, the default of the client.
+		"only the message names the field": {"message": "Unrecognized request argument supplied: max_completion_tokens", "type": "invalid_request_error", "param": nil, "code": nil},
+	}
+	for name, apiError := range tests {
+		t.Run(name, func(t *testing.T) {
+			var bodies []map[string]any
+			server := azureRejectingServer(t, "max_completion_tokens", apiError, &bodies)
 
-	client := &AzureAIClient{}
-	require.NoError(t, client.Configure(&AIProvider{Model: "test-model", Password: "test-key", BaseURL: server.URL, MaxTokens: 512}))
-	got, err := client.GetCompletion(context.Background(), "why is my pod crashing?")
-	require.NoError(t, err)
+			client := &AzureAIClient{}
+			require.NoError(t, client.Configure(&AIProvider{Model: "test-model", Password: "test-key", BaseURL: server.URL, MaxTokens: 512}))
+			got, err := client.GetCompletion(context.Background(), "why is my pod crashing?")
+			require.NoError(t, err)
 
-	assert.Equal(t, "ok", got)
-	require.Len(t, bodies, 2)
-	assert.EqualValues(t, 512, bodies[0]["max_completion_tokens"])
-	assert.EqualValues(t, 512, bodies[1]["max_tokens"])
-	assert.NotContains(t, bodies[1], "max_completion_tokens")
+			assert.Equal(t, "ok", got)
+			require.Len(t, bodies, 2)
+			assert.EqualValues(t, 512, bodies[0]["max_completion_tokens"])
+			assert.EqualValues(t, 512, bodies[1]["max_tokens"])
+			assert.NotContains(t, bodies[1], "max_completion_tokens")
+		})
+	}
 }
 
 func TestAzureOpenAI_RetriesWithMaxCompletionTokensWhenMaxTokensRejected(t *testing.T) {
 	var bodies []map[string]any
-	server := azureRejectingServer(t, "max_tokens", &bodies)
+	server := azureRejectingServer(t, "max_tokens", map[string]any{"message": "Unsupported parameter: 'max_tokens'", "type": "invalid_request_error", "param": "max_tokens"}, &bodies)
 
 	client := &AzureAIClient{}
 	require.NoError(t, client.Configure(&AIProvider{Model: "test-model", Password: "test-key", BaseURL: server.URL, MaxTokens: 512}))
