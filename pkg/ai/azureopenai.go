@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/sashabaranov/go-openai"
 )
@@ -159,10 +160,19 @@ func (c *AzureAIClient) GetCompletion(ctx context.Context, prompt string) (strin
 // rejectedParam returns the request parameter named by a 400 response, or "".
 func rejectedParam(err error) string {
 	var apiErr *openai.APIError
-	if !errors.As(err, &apiErr) || apiErr.HTTPStatusCode != http.StatusBadRequest || apiErr.Param == nil {
+	if !errors.As(err, &apiErr) || apiErr.HTTPStatusCode != http.StatusBadRequest {
 		return ""
 	}
-	return *apiErr.Param
+	if apiErr.Param != nil {
+		return *apiErr.Param
+	}
+	// An api-version that does not know a parameter leaves param null and
+	// names the parameter only in the message.
+	name, found := strings.CutPrefix(apiErr.Message, "Unrecognized request argument supplied: ")
+	if !found {
+		return ""
+	}
+	return name
 }
 
 func (c *AzureAIClient) GetName() string {

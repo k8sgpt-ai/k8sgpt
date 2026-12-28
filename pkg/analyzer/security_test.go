@@ -19,7 +19,9 @@ import (
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -205,4 +207,46 @@ func TestAnalyzePodSecurityContextsReportsPrivilegedInitContainers(t *testing.T)
 		assert.Equal(t, "default/web", results[0].Name)
 		assert.Equal(t, "Init container setup in pod web is running as privileged which poses security risks", results[0].Error[0].Text)
 	}
+}
+
+func TestSecurityAnalyzerClearsStaleMetrics(t *testing.T) {
+	ctx := context.Background()
+	clientset := fake.NewSimpleClientset(
+		&v1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "stale-ns"}},
+		&v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "stale-pod", Namespace: "stale-ns"},
+			Spec:       v1.PodSpec{ServiceAccountName: "default"},
+		},
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "wildcard", Namespace: "stale-ns"},
+			Rules:      []rbacv1.PolicyRule{{Verbs: []string{"*"}, Resources: []string{"pods"}}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "stale-rb", Namespace: "stale-ns"},
+			RoleRef:    rbacv1.RoleRef{Kind: "Role", Name: "wildcard"},
+		},
+	)
+	config := common.Analyzer{
+		Client:    &kubernetes.Client{Client: clientset},
+		Context:   ctx,
+		Namespace: "stale-ns",
+	}
+
+	_, err := SecurityAnalyzer{}.Analyze(config)
+	require.NoError(t, err)
+	require.Equal(t, 1.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Security/ServiceAccount", "default", "stale-ns")))
+	require.Equal(t, 1.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Security/RoleBinding", "stale-rb", "stale-ns")))
+	require.Equal(t, 1.0, testutil.ToFloat64(AnalyzerErrorsMetric.WithLabelValues("Security/Pod", "stale-pod", "stale-ns")))
+
+	require.NoError(t, clientset.CoreV1().Pods("stale-ns").Delete(ctx, "stale-pod", metav1.DeleteOptions{}))
+	require.NoError(t, clientset.RbacV1().RoleBindings("stale-ns").Delete(ctx, "stale-rb", metav1.DeleteOptions{}))
+
+	results, err := SecurityAnalyzer{}.Analyze(config)
+	require.NoError(t, err)
+	require.Empty(t, results)
+
+	// DeleteLabelValues reports whether the series still existed.
+	require.False(t, AnalyzerErrorsMetric.DeleteLabelValues("Security/ServiceAccount", "default", "stale-ns"))
+	require.False(t, AnalyzerErrorsMetric.DeleteLabelValues("Security/RoleBinding", "stale-rb", "stale-ns"))
+	require.False(t, AnalyzerErrorsMetric.DeleteLabelValues("Security/Pod", "stale-pod", "stale-ns"))
 }
