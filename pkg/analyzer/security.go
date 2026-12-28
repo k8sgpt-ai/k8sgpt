@@ -15,6 +15,8 @@ package analyzer
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	v1 "k8s.io/api/core/v1"
@@ -170,7 +172,7 @@ func analyzePodSecurityContexts(a common.Analyzer) ([]common.Result, error) {
 
 		// Check for privileged containers first (most critical)
 		hasPrivilegedContainer := false
-		if label, name := privilegedContainer(pod.Spec); name != "" {
+		if label, name := privilegedContainer(&pod); name != "" {
 			failures = append(failures, common.Failure{
 				Text:      fmt.Sprintf("%s %s in pod %s is running as privileged which poses security risks", label, name, pod.Name),
 				Sensitive: []common.Sensitive{},
@@ -178,8 +180,16 @@ func analyzePodSecurityContexts(a common.Analyzer) ([]common.Result, error) {
 			hasPrivilegedContainer = true
 		}
 
-		// Only check for missing security context if no privileged containers found
-		if !hasPrivilegedContainer && pod.Spec.SecurityContext == nil {
+		// Only check for missing security context if no privileged containers found.
+		// The API server stores an empty PodSecurityContext rather than nil when
+		// the manifest omits it, so an empty struct means no context is defined.
+		// Most fields only exist on the container, so a pod whose containers
+		// carry their own security context does have one defined.
+		podContext := pod.Spec.SecurityContext != nil && !reflect.ValueOf(*pod.Spec.SecurityContext).IsZero()
+		containerContext := slices.ContainsFunc(pod.Spec.Containers, func(c v1.Container) bool {
+			return c.SecurityContext != nil
+		})
+		if !hasPrivilegedContainer && !podContext && !containerContext {
 			failures = append(failures, common.Failure{
 				Text:      fmt.Sprintf("Pod %s does not have a security context defined which may pose security risks", pod.Name),
 				Sensitive: []common.Sensitive{},
@@ -199,17 +209,32 @@ func analyzePodSecurityContexts(a common.Analyzer) ([]common.Result, error) {
 	return results, nil
 }
 
-// privilegedContainer returns the first container, or failing that init container, of a pod spec that runs as
-// privileged. A privileged init container has the same access to the host as a privileged app container.
-func privilegedContainer(spec v1.PodSpec) (label, name string) {
-	for _, c := range spec.Containers {
-		if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+// privilegedContainer checks app, init and ephemeral containers in that order
+// to preserve the existing priority of the single finding per Pod.
+func privilegedContainer(pod *v1.Pod) (label, name string) {
+	isPrivileged := func(sc *v1.SecurityContext) bool {
+		return sc != nil && sc.Privileged != nil && *sc.Privileged
+	}
+	for _, c := range pod.Spec.Containers {
+		if isPrivileged(c.SecurityContext) {
 			return "Container", c.Name
 		}
 	}
-	for _, c := range spec.InitContainers {
-		if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+	for _, c := range pod.Spec.InitContainers {
+		if isPrivileged(c.SecurityContext) {
 			return "Init container", c.Name
+		}
+	}
+	for _, c := range pod.Spec.EphemeralContainers {
+		if !isPrivileged(c.SecurityContext) {
+			continue
+		}
+		// Ephemeral containers remain in the spec after they exit and never restart.
+		terminated := slices.ContainsFunc(pod.Status.EphemeralContainerStatuses, func(s v1.ContainerStatus) bool {
+			return s.Name == c.Name && s.State.Terminated != nil
+		})
+		if !terminated {
+			return "Ephemeral container", c.Name
 		}
 	}
 	return "", ""
