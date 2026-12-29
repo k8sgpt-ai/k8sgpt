@@ -157,7 +157,7 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		} else if hpaUsesResourceUtilization(hpa.Spec) {
 			containers := len(podInfo.GetPodSpec().Containers)
 			for _, container := range podInfo.GetPodSpec().Containers {
-				if len(container.Resources.Requests) == 0 {
+				if !util.HasResourceRequests(container) {
 					containers--
 				}
 			}

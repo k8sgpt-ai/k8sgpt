@@ -573,6 +573,53 @@ func TestHPAAnalyzerRequestsWithoutLimitsNotReported(t *testing.T) {
 	}
 }
 
+// The API server copies the limits of a container to its missing requests on
+// pods, but not on pod templates.
+func TestHPAAnalyzerLimitsWithoutRequestsNotReported(t *testing.T) {
+	clientset := fake.NewSimpleClientset(
+		&autoscalingv2.HorizontalPodAutoscaler{
+			ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+			Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+				ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{Kind: "Deployment", Name: "example"},
+			},
+		},
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{
+						Name:  "example",
+						Image: "nginx",
+						Resources: corev1.ResourceRequirements{
+							Limits: corev1.ResourceList{
+								corev1.ResourceCPU:    resource.MustParse("100m"),
+								corev1.ResourceMemory: resource.MustParse("128Mi"),
+							},
+						},
+					}}},
+				},
+			},
+		})
+	hpaAnalyzer := HpaAnalyzer{}
+
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: clientset,
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+	analysisResults, err := hpaAnalyzer.Analyze(config)
+	if err != nil {
+		t.Error(err)
+	}
+	for _, analysis := range analysisResults {
+		for _, got := range analysis.Error {
+			t.Errorf("unexpected failure for %s: %s", analysis.Name, got.Text)
+		}
+	}
+}
+
 // Only a resource utilization target is computed from container requests.
 // An HPA that scales on other metrics, such as the External metrics of the
 // HPAs KEDA creates, works on a target without requests and must not be

@@ -101,7 +101,7 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 			for _, container := range podInfo.GetPodSpec().Containers {
 				for _, trigger := range so.Spec.Triggers {
 					if trigger.Type == "cpu" || trigger.Type == "memory" {
-						if len(container.Resources.Requests) == 0 {
+						if !util.HasResourceRequests(container) {
 							containers--
 							break
 						}
