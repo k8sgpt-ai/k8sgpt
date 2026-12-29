@@ -15,6 +15,7 @@ package analyzer
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/fields"
 
@@ -104,8 +105,19 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				// Gateway, so there are no listeners to check the route against.
 				continue
 			} else {
-				// Check if the aforementioned Gateway allows the HTTPRoutes from the route's namespace
+				// Check if the aforementioned Gateway allows the HTTPRoutes from the route's namespace.
+				// Only the listeners the parentRef selects count, and the route is
+				// attached as soon as one of them accepts it, so their failures are
+				// reported only when none does.
+				var listenerFailures []common.Failure
+				selected := false
+				accepted := false
 				for _, listener := range gtw.Spec.Listeners {
+					if !parentRefSelectsListener(gtwref, listener) {
+						continue
+					}
+					selected = true
+					rejections := len(listenerFailures)
 					if listener.AllowedRoutes != nil && listener.AllowedRoutes.Namespaces != nil {
 						// From defaults to Same. A nil pointer here is an object
 						// the API server did not default, not a reason to panic.
@@ -117,7 +129,7 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 						case gtwapi.NamespacesFromSame:
 							// check if Gateway is in the same namespace
 							if route.Namespace != gtw.Namespace {
-								failures = append(failures, common.Failure{
+								listenerFailures = append(listenerFailures, common.Failure{
 									Text: fmt.Sprintf("HTTPRoute '%s/%s' is deployed in a different namespace from Gateway '%s/%s' which only allows HTTPRoutes from its namespace.",
 										route.Namespace,
 										route.Name,
@@ -147,7 +159,7 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 						case gtwapi.NamespacesFromSelector:
 							// The selector matches the route's namespace, not the route.
 							if !httpRouteNamespaceMatchesSelector(a, client, route.Namespace, listener.AllowedRoutes.Namespaces.Selector) {
-								failures = append(failures, common.Failure{
+								listenerFailures = append(listenerFailures, common.Failure{
 									Text: fmt.Sprintf(
 										"HTTPRoute '%s/%s' can't be attached on Gateway '%s/%s', namespace %s labels do not match the listener selector.",
 										route.Namespace,
@@ -180,6 +192,41 @@ func (HTTPRouteAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 
 						}
 					}
+					if len(listenerFailures) == rejections {
+						accepted = true
+					}
+				}
+				if target := parentRefListenerTarget(gtwref); !selected && target != "" {
+					failures = append(failures, common.Failure{
+						Text: fmt.Sprintf(
+							"HTTPRoute '%s/%s' can't be attached on Gateway '%s/%s', which has no listener with %s.",
+							route.Namespace,
+							route.Name,
+							gtw.Namespace,
+							gtw.Name,
+							target,
+						),
+						Sensitive: []common.Sensitive{
+							{
+								Unmasked: route.Namespace,
+								Masked:   util.MaskString(route.Namespace),
+							},
+							{
+								Unmasked: route.Name,
+								Masked:   util.MaskString(route.Name),
+							},
+							{
+								Unmasked: gtw.Namespace,
+								Masked:   util.MaskString(gtw.Namespace),
+							},
+							{
+								Unmasked: gtw.Name,
+								Masked:   util.MaskString(gtw.Name),
+							},
+						},
+					})
+				} else if !accepted {
+					failures = append(failures, listenerFailures...)
 				}
 			}
 
@@ -287,6 +334,34 @@ func isGatewayParentRef(ref gtwapi.ParentReference) bool {
 		return false
 	}
 	return true
+}
+
+// parentRefSelectsListener reports whether a Gateway parentRef targets
+// listener. sectionName is the listener name and port the listener port; an
+// unset field selects every listener, and when both are set the listener has
+// to match both.
+func parentRefSelectsListener(ref gtwapi.ParentReference, listener gtwapi.Listener) bool {
+	if ref.SectionName != nil && *ref.SectionName != "" && *ref.SectionName != listener.Name {
+		return false
+	}
+	if ref.Port != nil && *ref.Port != listener.Port {
+		return false
+	}
+	return true
+}
+
+// parentRefListenerTarget describes the sectionName and port a Gateway
+// parentRef sets, or returns "" when it sets neither and so refers to the whole
+// Gateway.
+func parentRefListenerTarget(ref gtwapi.ParentReference) string {
+	var target []string
+	if ref.SectionName != nil && *ref.SectionName != "" {
+		target = append(target, fmt.Sprintf("name '%s'", *ref.SectionName))
+	}
+	if ref.Port != nil {
+		target = append(target, fmt.Sprintf("port %d", *ref.Port))
+	}
+	return strings.Join(target, " and ")
 }
 
 // httpRouteNamespaceMatchesSelector reports whether namespaceName's labels
