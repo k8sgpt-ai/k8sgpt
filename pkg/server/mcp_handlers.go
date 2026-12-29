@@ -253,7 +253,7 @@ func (s *K8sGptMCPServer) handleListResources(ctx context.Context, request mcp.C
 		req.Limit = MaxListLimit
 	}
 
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return mcp.NewToolResultErrorf("Failed to create Kubernetes client: %v", err), nil
 	}
@@ -306,7 +306,7 @@ func (s *K8sGptMCPServer) handleGetResource(ctx context.Context, request mcp.Cal
 		return mcp.NewToolResultErrorf("namespace is required for %s", resourceType), nil
 	}
 
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return mcp.NewToolResultErrorf("Failed to create Kubernetes client: %v", err), nil
 	}
@@ -328,7 +328,7 @@ func (s *K8sGptMCPServer) handleGetResource(ctx context.Context, request mcp.Cal
 
 // handleListNamespaces lists all namespaces in the cluster
 func (s *K8sGptMCPServer) handleListNamespaces(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return mcp.NewToolResultErrorf("Failed to create Kubernetes client: %v", err), nil
 	}
@@ -364,7 +364,7 @@ func (s *K8sGptMCPServer) handleListEvents(ctx context.Context, request mcp.Call
 		req.Limit = MaxListLimit
 	}
 
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return mcp.NewToolResultErrorf("Failed to create Kubernetes client: %v", err), nil
 	}
@@ -426,7 +426,7 @@ func (s *K8sGptMCPServer) handleGetLogs(ctx context.Context, request mcp.CallToo
 		req.TailLines = 100
 	}
 
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return mcp.NewToolResultErrorf("Failed to create Kubernetes client: %v", err), nil
 	}

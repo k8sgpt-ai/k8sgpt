@@ -523,7 +523,7 @@ func validateMaxConcurrency(maxConcurrency int) int {
 // handleClusterInfo handles the cluster-info tool
 func (s *K8sGptMCPServer) handleClusterInfo(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	// Create a new Kubernetes client
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return mcp.NewToolResultErrorf("failed to create Kubernetes client: %v", err), nil
 	}
@@ -663,7 +663,7 @@ func (s *K8sGptMCPServer) registerResources() error {
 
 func (s *K8sGptMCPServer) getClusterInfo(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
 	// Create a new Kubernetes client
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Kubernetes client: %v", err)
 	}
@@ -699,7 +699,7 @@ func (s *K8sGptMCPServer) getClusterInfo(ctx context.Context, request mcp.ReadRe
 }
 
 func (s *K8sGptMCPServer) getNamespacesResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Kubernetes client: %v", err)
 	}
