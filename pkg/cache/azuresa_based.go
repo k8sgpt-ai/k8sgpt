@@ -3,8 +3,8 @@ package cache
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
@@ -28,21 +28,21 @@ type AzureCacheConfiguration struct {
 func (s *AzureCache) Configure(cacheInfo CacheProvider) error {
 	s.ctx = context.Background()
 	if cacheInfo.Azure.ContainerName == "" {
-		log.Fatal("Azure Container name not configured")
+		return errors.New("azure container name not configured")
 	}
 	if cacheInfo.Azure.StorageAccount == "" {
-		log.Fatal("Azure Storage account not configured")
+		return errors.New("azure storage account not configured")
 	}
 
 	// We assume that Storage account is already in place
 	blobUrl := fmt.Sprintf("https://%s.blob.core.windows.net/", cacheInfo.Azure.StorageAccount)
 	credential, err := azidentity.NewDefaultAzureCredential(nil)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	client, err := azblob.NewClient(blobUrl, credential, nil)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	// Try to create the blob container
 	_, err = client.CreateContainer(s.ctx, cacheInfo.Azure.ContainerName, nil)
