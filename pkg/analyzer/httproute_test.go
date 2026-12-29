@@ -1080,6 +1080,7 @@ func TestHTTPRouteParentRefListenerSelection(t *testing.T) {
 	}
 	sameFailure := "HTTPRoute 'default/foohttproute' is deployed in a different namespace from Gateway 'differentnamespace/gatewayname' which only allows HTTPRoutes from its namespace."
 	selectorFailure := "HTTPRoute 'default/foohttproute' can't be attached on Gateway 'differentnamespace/gatewayname', namespace default labels do not match the listener selector."
+	noListenerFailure := "HTTPRoute 'default/foohttproute' can't be attached on Gateway 'differentnamespace/gatewayname', which has no listener with "
 
 	tests := []struct {
 		name        string
@@ -1124,6 +1125,28 @@ func TestHTTPRouteParentRefListenerSelection(t *testing.T) {
 			listeners: []gtwapi.Listener{sameListener, allListener},
 			port:      portNumber(80),
 			want:      []string{sameFailure},
+		},
+		{
+			name:        "sectionName matches no listener",
+			listeners:   []gtwapi.Listener{sameListener, allListener},
+			sectionName: sectionName("missing"),
+			want:        []string{noListenerFailure + "name 'missing'."},
+		},
+		{
+			name:      "port matches no listener",
+			listeners: []gtwapi.Listener{sameListener, allListener},
+			port:      portNumber(9090),
+			want:      []string{noListenerFailure + "port 9090."},
+		},
+		{
+			name:        "sectionName and port match different listeners",
+			listeners:   []gtwapi.Listener{sameListener, allListener},
+			sectionName: sectionName("public"),
+			port:        portNumber(80),
+			want:        []string{noListenerFailure + "name 'public' and port 80."},
+		},
+		{
+			name: "whole Gateway without listeners is not reported",
 		},
 	}
 
