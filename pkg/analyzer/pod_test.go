@@ -689,10 +689,15 @@ func TestPodAnalyzerProbeKills(t *testing.T) {
 			Status:     v1.PodStatus{Phase: v1.PodRunning, ContainerStatuses: []v1.ContainerStatus{status}},
 		}
 	}
-	killed := func(exitCode int32) v1.ContainerState {
-		return v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: exitCode, Reason: "Error"}}
-	}
 	now := time.Now()
+	killedAt := func(exitCode int32, at time.Time) v1.ContainerState {
+		return v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: exitCode, Reason: "Error", FinishedAt: metav1.NewTime(at)}}
+	}
+	killed := func(exitCode int32) v1.ContainerState { return killedAt(exitCode, now) }
+	firstSeen := func(evt *v1.Event, at time.Time) *v1.Event {
+		evt.FirstTimestamp = metav1.NewTime(at)
+		return evt
+	}
 	liveness := `Liveness probe failed: Get "http://10.244.0.14:9090/": dial tcp 10.244.0.14:9090: connect: connection refused`
 
 	tests := []struct {
@@ -752,6 +757,46 @@ func TestPodAnalyzerProbeKills(t *testing.T) {
 					LastTerminationState: killed(137),
 				}),
 				probeEvent("new", "sidecar", liveness, now),
+			},
+		},
+		{
+			name: "a probe failure of today is not blamed for a restart of last week",
+			objects: []runtime.Object{
+				pod(v1.ContainerStatus{
+					Name:                 "web",
+					Ready:                true,
+					RestartCount:         1,
+					State:                v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					LastTerminationState: killedAt(143, now.Add(-7*24*time.Hour)),
+				}),
+				probeEvent("new", "web", liveness, now.Add(-5*time.Minute)),
+			},
+		},
+		{
+			name: "a failing readiness probe is reported for a container that was restarted last week",
+			objects: []runtime.Object{
+				pod(v1.ContainerStatus{
+					Name:                 "web",
+					RestartCount:         1,
+					State:                v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					LastTerminationState: killedAt(137, now.Add(-7*24*time.Hour)),
+				}),
+				probeEvent("old", "web", liveness, now.Add(-50*time.Minute)),
+				probeEvent("new", "web", "Readiness probe failed: HTTP probe failed with statuscode: 503", now),
+			},
+			want: []string{"Readiness probe failed: HTTP probe failed with statuscode: 503"},
+		},
+		{
+			name: "a probe that fails only since the restart is not blamed for it",
+			objects: []runtime.Object{
+				pod(v1.ContainerStatus{
+					Name:                 "web",
+					Ready:                true,
+					RestartCount:         1,
+					State:                v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					LastTerminationState: killedAt(143, now.Add(-30*time.Minute)),
+				}),
+				firstSeen(probeEvent("new", "web", liveness, now.Add(-10*time.Minute)), now.Add(-10*time.Minute)),
 			},
 		},
 	}
@@ -953,5 +998,33 @@ func TestPodAnalyzerInitContainerFailedMount(t *testing.T) {
 			require.Len(t, results[0].Error, 1)
 			require.Contains(t, results[0].Error[0].Text, tt.want)
 		})
+	}
+}
+
+// The restart count only grows, so without a limit every pod that was ever restarted costs one more request in each analysis.
+func TestPodAnalyzerDoesNotLookUpEventsOfOldRestarts(t *testing.T) {
+	clientset := fake.NewSimpleClientset(&v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+		Status: v1.PodStatus{Phase: v1.PodRunning, ContainerStatuses: []v1.ContainerStatus{{
+			Name:         "web",
+			Ready:        true,
+			RestartCount: 1,
+			State:        v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+			LastTerminationState: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{
+				ExitCode:   143,
+				FinishedAt: metav1.NewTime(time.Now().Add(-30 * 24 * time.Hour)),
+			}},
+		}}},
+	})
+
+	results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{Client: clientset},
+		Context:   t.Context(),
+		Namespace: "default",
+	})
+	require.NoError(t, err)
+	require.Empty(t, results)
+	for _, action := range clientset.Actions() {
+		require.NotEqual(t, "events", action.GetResource().Resource)
 	}
 }
