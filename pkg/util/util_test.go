@@ -666,27 +666,45 @@ func TestReplaceIfMatch(t *testing.T) {
 
 func TestGetCacheKey(t *testing.T) {
 	tests := []struct {
+		name           string
 		provider       string
+		model          string
 		language       string
 		sEnc           string
 		expectedOutput string
 	}{
 		{
-			expectedOutput: "d8156bae0c4243d3742fc4e9774d8aceabe0410249d720c855f98afc88ff846c",
+			name:           "empty",
+			expectedOutput: "cb3f91d54eee30e53e35b2b99905f70f169ed549fd78909d3dac2defc9ed8d3b",
 		},
 		{
+			name:           "no model",
 			provider:       "provider",
 			language:       "english",
 			sEnc:           "encoding",
-			expectedOutput: "39415cc324b1553b93e80e46049e4e4dbb752dc7d0424b2c6ac96d745c6392aa",
+			expectedOutput: "7199e40af698e974ea8cfda8522e90d6663f80d4dda74eb2dbfa7898711ce727",
+		},
+		{
+			name:           "with model",
+			provider:       "provider",
+			model:          "gpt-4o",
+			language:       "english",
+			sEnc:           "encoding",
+			expectedOutput: "2e5b3bd7e8df4e07000c396055d46c1730da09dbf25ba1abccd2303f83628840",
 		},
 	}
 	for _, tt := range tests {
 		tt := tt
-		t.Run(tt.language, func(t *testing.T) {
-			require.Equal(t, tt.expectedOutput, GetCacheKey(tt.provider, tt.language, tt.sEnc))
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expectedOutput, GetCacheKey(tt.provider, tt.model, tt.language, tt.sEnc))
 		})
 	}
+}
+
+func TestGetCacheKeyDependsOnModel(t *testing.T) {
+	require.NotEqual(t,
+		GetCacheKey("openai", "gpt-4o", "english", "same input"),
+		GetCacheKey("openai", "gpt-4o-mini", "english", "same input"))
 }
 
 func TestGetPodListByLabels(t *testing.T) {

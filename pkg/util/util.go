@@ -180,8 +180,8 @@ func ReplaceIfMatch(text string, pattern string, replacement string) string {
 	return text
 }
 
-func GetCacheKey(provider string, language string, sEnc string) string {
-	data := fmt.Sprintf("%s-%s-%s", provider, language, sEnc)
+func GetCacheKey(provider string, model string, language string, sEnc string) string {
+	data := fmt.Sprintf("%s-%s-%s-%s", provider, model, language, sEnc)
 
 	hash := sha256.Sum256([]byte(data))
 
