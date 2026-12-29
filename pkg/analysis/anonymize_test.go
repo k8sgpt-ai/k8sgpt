@@ -19,10 +19,18 @@ import (
 	"testing"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/ai"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/analyzer"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/cache"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
 	"github.com/stretchr/testify/require"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // recordingAIClient captures the prompt it is handed, so a test can assert on
@@ -324,5 +332,115 @@ func TestGetAIResultsUsesCacheWithAnonymize(t *testing.T) {
 		stored, err := base64.StdEncoding.DecodeString(answer)
 		require.NoError(t, err)
 		require.NotContains(t, string(stored), "frontend", "real name in the cache despite --anonymize")
+	}
+}
+
+// A finding can name objects other than the one it is reported on. Those names
+// are not part of the result's identity, so the analyzer has to declare them.
+func TestGetAIResultsAnonymizesReferencedNames(t *testing.T) {
+	webhookService := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "payments-webhook", Namespace: "prod"},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "webhook"}},
+	}
+	clientConfig := admissionregistrationv1.WebhookClientConfig{
+		Service: &admissionregistrationv1.ServiceReference{Name: "payments-webhook", Namespace: "prod"},
+	}
+
+	tests := []struct {
+		name     string
+		analyzer common.IAnalyzer
+		objects  []runtime.Object
+		names    []string
+	}{
+		{
+			name:     "not ready pods of a Service",
+			analyzer: analyzer.ServiceAnalyzer{},
+			objects: []runtime.Object{
+				&corev1.Endpoints{
+					ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod"},
+					Subsets: []corev1.EndpointSubset{{
+						NotReadyAddresses: []corev1.EndpointAddress{
+							{TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: "checkout-7d9f"}},
+							{TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: "checkout-x2k4"}},
+						},
+					}},
+				},
+			},
+			names: []string{"checkout-7d9f", "checkout-x2k4"},
+		},
+		{
+			name:     "pods that use the default ServiceAccount",
+			analyzer: analyzer.SecurityAnalyzer{},
+			objects: []runtime.Object{
+				&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "prod"}},
+				&corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "checkout-7d9f", Namespace: "prod"},
+					Spec: corev1.PodSpec{
+						ServiceAccountName: "default",
+						SecurityContext:    &corev1.PodSecurityContext{},
+					},
+				},
+			},
+			names: []string{"checkout-7d9f"},
+		},
+		{
+			name:     "Role of a RoleBinding",
+			analyzer: analyzer.SecurityAnalyzer{},
+			objects: []runtime.Object{
+				&rbacv1.Role{
+					ObjectMeta: metav1.ObjectMeta{Name: "payments-admin", Namespace: "prod"},
+					Rules:      []rbacv1.PolicyRule{{Verbs: []string{"*"}, Resources: []string{"pods"}}},
+				},
+				&rbacv1.RoleBinding{
+					ObjectMeta: metav1.ObjectMeta{Name: "ops", Namespace: "prod"},
+					RoleRef:    rbacv1.RoleRef{Kind: "Role", Name: "payments-admin"},
+				},
+			},
+			names: []string{"payments-admin"},
+		},
+		{
+			name:     "Service of a mutating webhook",
+			analyzer: analyzer.MutatingWebhookAnalyzer{},
+			objects: []runtime.Object{
+				webhookService,
+				&admissionregistrationv1.MutatingWebhookConfiguration{
+					ObjectMeta: metav1.ObjectMeta{Name: "config"},
+					Webhooks:   []admissionregistrationv1.MutatingWebhook{{Name: "check.example.com", ClientConfig: clientConfig}},
+				},
+			},
+			names: []string{"payments-webhook"},
+		},
+		{
+			name:     "Service of a validating webhook",
+			analyzer: analyzer.ValidatingWebhookAnalyzer{},
+			objects: []runtime.Object{
+				webhookService,
+				&admissionregistrationv1.ValidatingWebhookConfiguration{
+					ObjectMeta: metav1.ObjectMeta{Name: "config"},
+					Webhooks:   []admissionregistrationv1.ValidatingWebhook{{Name: "check.example.com", ClientConfig: clientConfig}},
+				},
+			},
+			names: []string{"payments-webhook"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := tt.analyzer.Analyze(common.Analyzer{
+				Client:  &kubernetes.Client{Client: fake.NewSimpleClientset(tt.objects...)},
+				Context: context.Background(),
+			})
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+
+			client := &recordingAIClient{}
+			a := Analysis{AIClient: client, Cache: newDisabledCache(), Results: results}
+			require.NoError(t, a.GetAIResults("json", true))
+
+			for _, name := range tt.names {
+				require.NotContains(t, client.prompt, name)
+				require.Contains(t, a.Results[0].Details, name)
+			}
+		})
 	}
 }
