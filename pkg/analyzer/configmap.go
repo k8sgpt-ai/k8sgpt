@@ -15,6 +15,7 @@ package analyzer
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	v1 "k8s.io/api/core/v1"
@@ -74,13 +75,26 @@ func (ConfigMapAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			}
 		}
 
-		markEnvConfigMaps := func(envFrom []v1.EnvFromSource, env []v1.EnvVar) {
+		// Controllers often receive the name of their ConfigMap as an argument or a
+		// plain environment value, then read it through the Kubernetes API. Only
+		// exact names count, so a short name is not hidden by a longer value.
+		markContainerConfigMaps := func(command, args []string, envFrom []v1.EnvFromSource, env []v1.EnvVar) {
+			for _, values := range [][]string{command, args} {
+				for _, value := range values {
+					markUsed(value)
+					// --config-map-name=my-config
+					if flag, name, found := strings.Cut(value, "="); found && strings.HasPrefix(flag, "-") {
+						markUsed(name)
+					}
+				}
+			}
 			for _, source := range envFrom {
 				if source.ConfigMapRef != nil {
 					markUsed(source.ConfigMapRef.Name)
 				}
 			}
 			for _, variable := range env {
+				markUsed(variable.Value)
 				if variable.ValueFrom != nil && variable.ValueFrom.ConfigMapKeyRef != nil {
 					markUsed(variable.ValueFrom.ConfigMapKeyRef.Name)
 				}
@@ -88,13 +102,13 @@ func (ConfigMapAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		}
 
 		for _, container := range pod.Spec.InitContainers {
-			markEnvConfigMaps(container.EnvFrom, container.Env)
+			markContainerConfigMaps(container.Command, container.Args, container.EnvFrom, container.Env)
 		}
 		for _, container := range pod.Spec.Containers {
-			markEnvConfigMaps(container.EnvFrom, container.Env)
+			markContainerConfigMaps(container.Command, container.Args, container.EnvFrom, container.Env)
 		}
 		for _, container := range pod.Spec.EphemeralContainers {
-			markEnvConfigMaps(container.EnvFrom, container.Env)
+			markContainerConfigMaps(container.Command, container.Args, container.EnvFrom, container.Env)
 		}
 	}
 
