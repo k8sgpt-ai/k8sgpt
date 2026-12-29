@@ -670,6 +670,8 @@ func TestPodAnalyzerResolvedStartWarning(t *testing.T) {
 func TestPodAnalyzerVolumeAttachFailures(t *testing.T) {
 	const (
 		multiAttach = `Multi-Attach error for volume "pvc-data" Volume is already used by pod(s) db-0`
+		// Kubernetes 1.37, 1.36.4 and 1.35.9 changed the wording of the Multi-Attach error.
+		waitDetach  = `Waiting for detach for volume "pvc-data" Volume is already used by pod(s) db-0`
 		attachData  = `AttachVolume.Attach failed for volume "pvc-data" : rpc error: code = NotFound desc = volume not found`
 		attachLogs  = `AttachVolume.Attach failed for volume "pvc-logs" : rpc error: code = NotFound desc = volume not found`
 		attachedOK  = `AttachVolume.Attach succeeded for volume "pvc-data" `
@@ -716,6 +718,15 @@ func TestPodAnalyzerVolumeAttachFailures(t *testing.T) {
 			name:   "volume is still attached to another node",
 			events: []runtime.Object{attachFailed(multiAttach, 1)},
 			want:   []string{multiAttach},
+		},
+		{
+			name:   "volume is still attached to another node, newer wording",
+			events: []runtime.Object{attachFailed(waitDetach, 1), mountFailed(120)},
+			want:   []string{waitDetach, mountConfig},
+		},
+		{
+			name:   "volume attached since, newer wording",
+			events: []runtime.Object{attachFailed(waitDetach, 1), attached(30)},
 		},
 		{
 			name:   "attach failure behind a newer mount failure",
@@ -769,6 +780,35 @@ func TestPodAnalyzerVolumeAttachFailures(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestPodAnalyzerStartingPodWithoutWarning(t *testing.T) {
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "pod-uid"},
+		Status: v1.PodStatus{
+			Phase: v1.PodPending,
+			ContainerStatuses: []v1.ContainerStatus{{
+				Name:  "web",
+				State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+			}},
+		},
+	}
+	client := fake.NewSimpleClientset(pod)
+	results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{Client: client},
+		Context:   t.Context(),
+		Namespace: pod.Namespace,
+	})
+	require.NoError(t, err)
+	require.Empty(t, results)
+
+	eventLists := 0
+	for _, action := range client.Actions() {
+		if action.Matches("list", "events") {
+			eventLists++
+		}
+	}
+	require.Equal(t, 1, eventLists, "a starting pod without a warning needs one request for events")
 }
 
 func TestPodAnalyzerProbeKills(t *testing.T) {

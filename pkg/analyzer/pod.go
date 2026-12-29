@@ -84,15 +84,18 @@ func (PodAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			}
 
 			if hasContainerStarting(pod.Status.InitContainerStatuses) || hasContainerStarting(pod.Status.ContainerStatuses) {
-				failures = append(failures, volumeAttachFailures(a, podReference)...)
-
 				// A Scheduled event with subsecond precision can sort after a FailedMount in the same second.
 				evt, err := util.FetchLatestWarningEvent(a.Context, a.Client, podReference)
-				if err == nil && evt != nil && isEvtErrorReason(evt.Reason) && evt.Message != "" && !isResolvedStartWarning(a, podReference, evt) {
-					failures = append(failures, common.Failure{
-						Text:      evt.Message,
-						Sensitive: []common.Sensitive{},
-					})
+				if err == nil && evt != nil {
+					// FailedAttachVolume is a warning too, so a pod without any warning needs no second request.
+					failures = append(failures, volumeAttachFailures(a, podReference)...)
+
+					if isEvtErrorReason(evt.Reason) && evt.Message != "" && !isResolvedStartWarning(a, podReference, evt) {
+						failures = append(failures, common.Failure{
+							Text:      evt.Message,
+							Sensitive: []common.Sensitive{},
+						})
+					}
 				}
 			}
 		}
