@@ -547,3 +547,56 @@ func TestHandleAnalyzeAppliesExclusions(t *testing.T) {
 	require.True(t, ok, "expected text content")
 	require.NotContains(t, text.Text, "the last termination reason is OOMKilled")
 }
+
+// The server is started with --kubecontext or --kubeconfig, so every tool and
+// resource must talk to that cluster and never to the default kubeconfig's
+// current context.
+func TestMCPHandlersUseSelectedCluster(t *testing.T) {
+	selected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(selected.Close)
+	write := func(server string) string {
+		path := filepath.Join(t.TempDir(), "config")
+		require.NoError(t, clientcmd.WriteToFile(clientcmdapi.Config{
+			Clusters:       map[string]*clientcmdapi.Cluster{"wrong": {Server: "http://127.0.0.1:1"}, "selected": {Server: server}},
+			Contexts:       map[string]*clientcmdapi.Context{"current": {Cluster: "wrong"}, "selected": {Cluster: "selected"}},
+			CurrentContext: "current",
+		}, path))
+		return path
+	}
+	t.Setenv("KUBECONFIG", write("http://127.0.0.1:1"))
+	viper.Set("kubeconfig", write(selected.URL))
+	viper.Set("kubecontext", "selected")
+	t.Cleanup(func() { viper.Set("kubeconfig", ""); viper.Set("kubecontext", "") })
+
+	s := &K8sGptMCPServer{}
+	tool := func(handler func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error), args map[string]any) func(*testing.T) {
+		return func(t *testing.T) {
+			result, err := handler(context.Background(), mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: args}})
+			require.NoError(t, err)
+			require.False(t, result.IsError, "unexpected tool error: %+v", result.Content)
+		}
+	}
+	resource := func(handler func(context.Context, mcp.ReadResourceRequest) ([]mcp.ResourceContents, error)) func(*testing.T) {
+		return func(t *testing.T) {
+			_, err := handler(context.Background(), mcp.ReadResourceRequest{})
+			require.NoError(t, err)
+		}
+	}
+	calls := map[string]func(*testing.T){
+		"cluster-info":            tool(s.handleClusterInfo, nil),
+		"list-resources":          tool(s.handleListResources, map[string]any{"resourceType": "pods"}),
+		"get-resource":            tool(s.handleGetResource, map[string]any{"resourceType": "node", "name": "node-1"}),
+		"list-namespaces":         tool(s.handleListNamespaces, nil),
+		"list-events":             tool(s.handleListEvents, nil),
+		"get-logs":                tool(s.handleGetLogs, map[string]any{"podName": "web", "namespace": "default"}),
+		"cluster-info (resource)": resource(s.getClusterInfo),
+		"namespaces (resource)":   resource(s.getNamespacesResource),
+	}
+
+	for name, call := range calls {
+		t.Run(name, call)
+	}
+}
