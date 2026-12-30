@@ -1286,6 +1286,56 @@ func TestHPAAnalyzerScalingLimitedTooManyReplicasReported(t *testing.T) {
 	assert.Equal(t, analysisResults[0].Error[0].Text, "the desired replica count is more than the maximum replica count")
 }
 
+func TestHPAAnalyzerScalingDisabledNotReported(t *testing.T) {
+	// The HPA controller sets this condition while the target has zero replicas.
+	scalingDisabled := autoscalingv2.HorizontalPodAutoscalerCondition{
+		Type:    autoscalingv2.ScalingActive,
+		Status:  corev1.ConditionFalse,
+		Reason:  "ScalingDisabled",
+		Message: "scaling is disabled since the replica count of the target is zero",
+	}
+	tests := []struct {
+		name       string
+		conditions []autoscalingv2.HorizontalPodAutoscalerCondition
+		want       map[string][]string
+	}{
+		{
+			name: "target set to zero replicas",
+			conditions: []autoscalingv2.HorizontalPodAutoscalerCondition{
+				{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionTrue, Reason: "SucceededGetScale"},
+				scalingDisabled,
+			},
+			want: map[string][]string{},
+		},
+		{
+			name: "other False condition still reported",
+			conditions: []autoscalingv2.HorizontalPodAutoscalerCondition{
+				{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionFalse, Reason: "FailedUpdateScale", Message: "the HPA controller was unable to update the target scale"},
+				scalingDisabled,
+			},
+			want: map[string][]string{"default/example": {"the HPA controller was unable to update the target scale"}},
+		},
+		{
+			name: "ScalingActive False for another reason still reported",
+			conditions: []autoscalingv2.HorizontalPodAutoscalerCondition{
+				{Type: autoscalingv2.ScalingActive, Status: corev1.ConditionFalse, Reason: "FailedGetResourceMetric", Message: "the HPA was unable to compute the replica count"},
+			},
+			want: map[string][]string{"default/example": {"the HPA was unable to compute the replica count"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hpa := hpaLookupFixture("example", "Deployment", "target", false)
+			hpa.Status.Conditions = tt.conditions
+			client := fake.NewSimpleClientset(hpa, &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default"},
+				Spec:       appsv1.DeploymentSpec{Template: hpaTargetTemplate(true)},
+			})
+			require.Equal(t, tt.want, hpaLookupFailures(t, client))
+		})
+	}
+}
+
 func TestHPAAnalyzerScaledToZeroFalseNotReported(t *testing.T) {
 	// The HPA controller sets ScaledToZero on every rescale when the
 	// HPAScaleToZero feature gate is on, which is the default since
