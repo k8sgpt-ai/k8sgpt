@@ -165,6 +165,7 @@ func analyzePersistentVolumeClaims(a common.Analyzer) ([]common.Result, error) {
 		return nil, err
 	}
 
+	consumers := newWaitingConsumers(a)
 	for _, pvc := range pvcs.Items {
 		var failures []common.Failure
 
@@ -174,14 +175,15 @@ func analyzePersistentVolumeClaims(a common.Analyzer) ([]common.Result, error) {
 			// With volumeBindingMode WaitForFirstConsumer, a claim stays Pending
 			// until a pod uses it. The PV controller keeps sending this event
 			// while that is all the claim waits for, and other events once a pod
-			// is there, so only the latest event tells the two apart.
+			// is there, so only the latest event tells the two apart. A pod that
+			// already has a node never gets the claim, so it is reported.
 			evt, err := util.FetchLatestEvent(a.Context, a.Client, v1.ObjectReference{
 				Kind:      "PersistentVolumeClaim",
 				Namespace: pvc.Namespace,
 				Name:      pvc.Name,
 				UID:       pvc.UID,
 			})
-			if err == nil && evt != nil && evt.Reason == "WaitForFirstConsumer" {
+			if err == nil && evt != nil && evt.Reason == "WaitForFirstConsumer" && consumers.podFor(pvc) == nil {
 				continue
 			}
 			failures = append(failures, common.Failure{
