@@ -59,6 +59,7 @@ type Analysis struct {
 	Explain            bool
 	MaxConcurrency     int
 	AnalysisAIProvider string // The name of the AI Provider used for this analysis
+	AIModel            string // The model of the AI Provider, part of the cache key
 	WithDoc            bool
 	WithStats          bool
 	Stats              []common.AnalysisStats
@@ -249,6 +250,7 @@ func NewAnalysis(
 	}
 	a.AIClient = aiClient
 	a.AnalysisAIProvider = aiProvider.Name
+	a.AIModel = aiProvider.Model
 	return a, nil
 }
 
@@ -736,8 +738,7 @@ func (a *Analysis) GetAIResults(output string, anonymize bool) error {
 func (a *Analysis) getAIResultForSanitizedFailures(texts []string, promptTmpl string) (string, error) {
 	inputKey := strings.Join(texts, " ")
 	// Check for cached data.
-	// TODO(bwplotka): This might depend on model too (or even other client configuration pieces), fix it in later PRs.
-	cacheKey := util.GetCacheKey(a.AIClient.GetName(), a.Language, promptTmpl+inputKey)
+	cacheKey := util.GetCacheKey(a.AIClient.GetName(), a.AIModel, a.Language, promptTmpl+inputKey)
 
 	if !a.Cache.IsCacheDisabled() && a.Cache.Exists(cacheKey) {
 		response, err := a.Cache.Load(cacheKey)

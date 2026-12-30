@@ -261,6 +261,13 @@ func TestFilterToolsStartFromCoreFilters(t *testing.T) {
 			filters: []string{"HorizontalPodAutoscaler"},
 			want:    []string{"Pod", "HorizontalPodAutoscaler"},
 		},
+		{
+			name:    "add a filter of an integration that is not active",
+			handler: s.handleAddFilters,
+			active:  []string{"Pod"},
+			filters: []string{"PolicyReport"},
+			want:    []string{"Pod", "PolicyReport"},
+		},
 	}
 
 	for _, tt := range tests {
