@@ -2,8 +2,8 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"io"
-	"log"
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/iterator"
@@ -27,20 +27,20 @@ type GCSCacheConfiguration struct {
 func (s *GCSCache) Configure(cacheInfo CacheProvider) error {
 	s.ctx = context.Background()
 	if cacheInfo.GCS.BucketName == "" {
-		log.Fatal("Bucket name not configured")
+		return errors.New("bucket name not configured")
 	}
 	if cacheInfo.GCS.Region == "" {
-		log.Fatal("Region not configured")
+		return errors.New("region not configured")
 	}
 	if cacheInfo.GCS.ProjectId == "" {
-		log.Fatal("ProjectID not configured")
+		return errors.New("project ID not configured")
 	}
 	s.bucketName = cacheInfo.GCS.BucketName
 	s.projectId = cacheInfo.GCS.ProjectId
 	s.region = cacheInfo.GCS.Region
 	storageClient, err := storage.NewClient(s.ctx)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	_, err = storageClient.Bucket(s.bucketName).Attrs(s.ctx)

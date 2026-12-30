@@ -595,3 +595,91 @@ func TestStatefulSetAnalyzerLookupErrorIsNotMissing(t *testing.T) {
 		}
 	}
 }
+
+// The controller can fail to create a pod while pods with lower ordinals are running.
+func TestStatefulSetAnalyzerLaterPodCreateEvent(t *testing.T) {
+	tests := []struct {
+		name    string
+		evtType string
+		reason  string
+		message string
+		want    []string
+	}{
+		{
+			name:    "rejected by a quota",
+			evtType: corev1.EventTypeWarning,
+			reason:  "FailedCreate",
+			message: `create Pod example-1 in StatefulSet example failed error: pods "example-1" is forbidden: exceeded quota: pods, requested: pods=1, used: pods=1, limited: pods=1`,
+			want: []string{
+				`create Pod example-1 in StatefulSet example failed error: pods "example-1" is forbidden: exceeded quota: pods, requested: pods=1, used: pods=1, limited: pods=1`,
+			},
+		},
+		{
+			name:    "not created yet",
+			evtType: corev1.EventTypeNormal,
+			reason:  "SuccessfulCreate",
+			message: "create Pod example-0 in StatefulSet example successful",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			replicas := int32(3)
+			clientset := fake.NewSimpleClientset(
+				&appsv1.StatefulSet{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "example",
+						Namespace: "default",
+						UID:       "example-uid",
+					},
+					Spec: appsv1.StatefulSetSpec{
+						Replicas: &replicas,
+					},
+					Status: appsv1.StatefulSetStatus{
+						Replicas:          1,
+						AvailableReplicas: 1,
+					},
+				},
+				&corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "example-0",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+					},
+				},
+				&corev1.Event{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "example.1",
+						Namespace: "default",
+					},
+					InvolvedObject: corev1.ObjectReference{
+						Kind:      "StatefulSet",
+						Namespace: "default",
+						Name:      "example",
+						UID:       "example-uid",
+					},
+					Type:          tt.evtType,
+					Reason:        tt.reason,
+					Message:       tt.message,
+					LastTimestamp: metav1.Now(),
+				},
+			)
+			analysisResults, err := StatefulSetAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: clientset},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, analysis := range analysisResults {
+				for _, failure := range analysis.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			assert.Equal(t, got, tt.want)
+		})
+	}
+}

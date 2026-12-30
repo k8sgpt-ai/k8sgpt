@@ -37,7 +37,7 @@ func TestGetAIResult_EmptyCacheHitFallsThrough(t *testing.T) {
 	texts := []string{"empty-guard-input"}
 	promptTmpl := "Respond in %s: %s"
 	inputKey := texts[0]
-	key := util.GetCacheKey(aiClient.GetName(), a.Language, promptTmpl+inputKey)
+	key := util.GetCacheKey(aiClient.GetName(), a.AIModel, a.Language, promptTmpl+inputKey)
 
 	seedCache(t, c, key, "   ")
 
@@ -56,7 +56,7 @@ func TestGetAIResult_NonEmptyCacheHitReturned(t *testing.T) {
 	texts := []string{"nonempty-hit-input"}
 	promptTmpl := "Respond in %s: %s"
 	inputKey := texts[0]
-	key := util.GetCacheKey(aiClient.GetName(), a.Language, promptTmpl+inputKey)
+	key := util.GetCacheKey(aiClient.GetName(), a.AIModel, a.Language, promptTmpl+inputKey)
 
 	seedCache(t, c, key, "a real cached answer")
 
@@ -78,10 +78,10 @@ func TestGetAIResult_PromptVersionedKeyInvalidatesStale(t *testing.T) {
 	oldTmpl := "OLD template in %s: %s"
 	newTmpl := "NEW reworded template in %s: %s"
 
-	staleKey := util.GetCacheKey(aiClient.GetName(), a.Language, oldTmpl+inputKey)
+	staleKey := util.GetCacheKey(aiClient.GetName(), a.AIModel, a.Language, oldTmpl+inputKey)
 	seedCache(t, c, staleKey, "STALE PRE-REWORD ANSWER")
 
-	newKey := util.GetCacheKey(aiClient.GetName(), a.Language, newTmpl+inputKey)
+	newKey := util.GetCacheKey(aiClient.GetName(), a.AIModel, a.Language, newTmpl+inputKey)
 	require.NotEqual(t, staleKey, newKey)
 	// the analysis regenerates and stores under newKey, so that entry needs
 	// removing too, not just the one this test seeded
@@ -104,7 +104,7 @@ func TestGetAIResult_CacheMessagesKeepStdoutClean(t *testing.T) {
 	aiClient := &ai.NoOpAIClient{}
 	texts := []string{"cache-message-input"}
 	promptTmpl := "Respond in %s: %s"
-	key := util.GetCacheKey(aiClient.GetName(), "English", promptTmpl+texts[0])
+	key := util.GetCacheKey(aiClient.GetName(), "", "English", promptTmpl+texts[0])
 
 	tests := []struct {
 		name  string
@@ -139,4 +139,27 @@ func TestGetAIResult_CacheMessagesKeepStdoutClean(t *testing.T) {
 			require.Contains(t, stderr, tt.want)
 		})
 	}
+}
+
+// An answer cached for one model must not be served after switching the same
+// provider to another model.
+func TestGetAIResult_CacheKeyDependsOnModel(t *testing.T) {
+	aiClient := &ai.NoOpAIClient{}
+	c := cache.New("model-key-cache")
+
+	texts := []string{"model-key-input"}
+	promptTmpl := "Respond in %s: %s"
+	inputKey := texts[0]
+
+	oldKey := util.GetCacheKey(aiClient.GetName(), "model-a", "English", promptTmpl+inputKey)
+	seedCache(t, c, oldKey, "ANSWER FROM MODEL A")
+
+	newKey := util.GetCacheKey(aiClient.GetName(), "model-b", "English", promptTmpl+inputKey)
+	require.NotEqual(t, oldKey, newKey)
+	cleanupKey(t, c, newKey)
+
+	a := Analysis{AIClient: aiClient, AIModel: "model-b", Cache: c, Language: "English"}
+	out, err := a.getAIResultForSanitizedFailures(texts, promptTmpl)
+	require.NoError(t, err)
+	require.Equal(t, "I am a noop response to the prompt Respond in English: model-key-input", out)
 }

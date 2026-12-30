@@ -109,7 +109,7 @@ func (StatefulSetAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				podName := sts.Name + "-" + fmt.Sprint(i)
 				pod, err := a.Client.GetClient().CoreV1().Pods(sts.Namespace).Get(a.Context, podName, metav1.GetOptions{})
 				if err != nil {
-					if errors.IsNotFound(err) && i == startOrdinal {
+					if errors.IsNotFound(err) {
 						evt, err := util.FetchLatestEvent(a.Context, a.Client, corev1.ObjectReference{
 							Kind:      kind,
 							Namespace: sts.Namespace,
