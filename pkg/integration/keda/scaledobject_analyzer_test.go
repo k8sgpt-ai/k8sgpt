@@ -193,6 +193,70 @@ func TestScaledObjectAnalyzerLimitsWithoutRequestsNotReported(t *testing.T) {
 	}
 }
 
+// A trigger scales on the resource it is named after, so a container that only
+// sets the other resource is still reported.
+func TestScaledObjectAnalyzerRequestsCheckedForTriggerResource(t *testing.T) {
+	cpu := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}
+	memory := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}
+
+	tests := []struct {
+		name       string
+		triggers   []string
+		resources  corev1.ResourceRequirements
+		wantReport bool
+	}{
+		{name: "cpu trigger, memory limit", triggers: []string{"cpu"}, resources: corev1.ResourceRequirements{Limits: memory}, wantReport: true},
+		{name: "cpu trigger, memory request", triggers: []string{"cpu"}, resources: corev1.ResourceRequirements{Requests: memory}, wantReport: true},
+		{name: "cpu trigger, cpu limit", triggers: []string{"cpu"}, resources: corev1.ResourceRequirements{Limits: cpu}},
+		{name: "memory trigger, memory limit", triggers: []string{"memory"}, resources: corev1.ResourceRequirements{Limits: memory}},
+		{name: "memory and cpu triggers, memory limit", triggers: []string{"memory", "cpu"}, resources: corev1.ResourceRequirements{Limits: memory}, wantReport: true},
+		{name: "other trigger, no resources", triggers: []string{"rabbitmq"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			so := cpuScaledObject("example", "default")
+			so.Spec.Triggers = nil
+			for _, trigger := range tt.triggers {
+				so.Spec.Triggers = append(so.Spec.Triggers, kedaSchema.ScaleTriggers{Type: trigger})
+			}
+			srv := newScaledObjectServer(t, []kedaSchema.ScaledObject{so})
+			defer srv.Close()
+
+			clientset := fake.NewSimpleClientset(&appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: tt.resources}}},
+					},
+				},
+			})
+
+			results, err := (&ScaledObjectAnalyzer{}).Analyze(common.Analyzer{
+				Client: &kubernetes.Client{
+					Client: clientset,
+					Config: &rest.Config{Host: srv.URL},
+				},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			assert.NoError(t, err)
+
+			var got []string
+			for _, r := range results {
+				for _, f := range r.Error {
+					got = append(got, f.Text)
+				}
+			}
+			var want []string
+			if tt.wantReport {
+				want = []string{"Deployment default/example does not have resource configured."}
+			}
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
 // TestScaledObjectAnalyzerReportsMissingTargetWithoutEvent verifies the
 // ScaleTargetRef-does-not-exist failure is also reported when there is no
 // event (another path that the previous early-continue discarded).

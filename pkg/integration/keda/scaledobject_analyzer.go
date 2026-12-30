@@ -2,6 +2,7 @@ package keda
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
@@ -97,19 +98,18 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 				})
 			}
 		} else {
-			containers := len(podInfo.GetPodSpec().Containers)
-			for _, container := range podInfo.GetPodSpec().Containers {
-				for _, trigger := range so.Spec.Triggers {
-					if trigger.Type == "cpu" || trigger.Type == "memory" {
-						if !util.HasResourceRequests(container) {
-							containers--
-							break
-						}
-					}
+			// The type of a cpu or memory trigger is the name of the resource
+			// it scales on, which at least one container has to request.
+			missingRequest := slices.ContainsFunc(so.Spec.Triggers, func(trigger kedaSchema.ScaleTriggers) bool {
+				if trigger.Type != "cpu" && trigger.Type != "memory" {
+					return false
 				}
-			}
+				return !slices.ContainsFunc(podInfo.GetPodSpec().Containers, func(container corev1.Container) bool {
+					return util.HasResourceRequest(container, corev1.ResourceName(trigger.Type))
+				})
+			})
 
-			if containers <= 0 {
+			if missingRequest {
 				doc := apiDoc.GetApiDocV2("spec.scaleTargetRef.kind")
 
 				failures = append(failures, common.Failure{
