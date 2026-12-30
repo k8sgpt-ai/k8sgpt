@@ -219,6 +219,10 @@ func probeKillMessage(a common.Analyzer, pod v1.ObjectReference, status v1.Conta
 	if status.RestartCount == 0 || last == nil || last.Reason == "OOMKilled" || (last.ExitCode != 137 && last.ExitCode != 143) {
 		return ""
 	}
+	// RestartCount never goes back, and a probe that fails now does not explain a restart of last week.
+	if !restartsAreRecent(status) {
+		return ""
+	}
 	selector := fields.Set{"involvedObject.kind": pod.Kind, "involvedObject.name": pod.Name}
 	events, err := a.Client.GetClient().CoreV1().Events(pod.Namespace).List(a.Context,
 		metav1.ListOptions{FieldSelector: selector.AsSelector().String()})
@@ -238,6 +242,10 @@ func probeKillMessage(a common.Analyzer, pod v1.ObjectReference, status v1.Conta
 		}
 		// The kubelet sets fieldPath to spec.containers{name} for container events.
 		if fp := evt.InvolvedObject.FieldPath; fp != "" && !strings.Contains(fp, "{"+status.Name+"}") {
+			continue
+		}
+		// A probe that fails only since the restart is not the reason for it.
+		if !last.FinishedAt.IsZero() && evt.FirstTimestamp.After(last.FinishedAt.Time) {
 			continue
 		}
 		if newest == nil || util.EventTime(evt).After(util.EventTime(newest)) {
