@@ -5,8 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/sashabaranov/go-openai"
 )
 
@@ -37,6 +42,37 @@ func (c *customHeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 		}
 	}
 	return c.rt.RoundTrip(req)
+}
+
+// azureCredential is the workload identity of the pod. All clients share it,
+// because it caches the token.
+var azureCredential = sync.OnceValues(func() (azcore.TokenCredential, error) {
+	return azidentity.NewWorkloadIdentityCredential(nil)
+})
+
+// entraIDClient adds a token of Microsoft Entra ID to every request. The
+// credential renews the token before it expires.
+type entraIDClient struct {
+	next       openai.HTTPDoer
+	credential azcore.TokenCredential
+	scope      string
+}
+
+func (c *entraIDClient) Do(req *http.Request) (*http.Response, error) {
+	token, err := c.credential.GetToken(req.Context(), policy.TokenRequestOptions{Scopes: []string{c.scope}})
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token.Token)
+	return c.next.Do(req)
+}
+
+// azureTokenScope returns the scope of a token for Azure OpenAI. Azure Government has its own.
+func azureTokenScope(baseURL string) string {
+	if u, err := url.Parse(baseURL); err == nil && strings.HasSuffix(u.Hostname(), ".azure.us") {
+		return "https://cognitiveservices.azure.us/.default"
+	}
+	return "https://cognitiveservices.azure.com/.default"
 }
 
 func (c *AzureAIClient) Configure(config IAIConfig) error {
@@ -95,6 +131,15 @@ func (c *AzureAIClient) Configure(config IAIConfig) error {
 		defaultConfig.APIType = openai.APITypeAzureAD
 	case string(openai.APITypeCloudflareAzure):
 		defaultConfig.APIType = openai.APITypeCloudflareAzure
+	}
+
+	// The workload identity webhook sets this variable.
+	if defaultConfig.APIType == openai.APITypeAzureAD && token == "" && os.Getenv("AZURE_FEDERATED_TOKEN_FILE") != "" {
+		credential, err := azureCredential()
+		if err != nil {
+			return err
+		}
+		defaultConfig.HTTPClient = &entraIDClient{next: defaultConfig.HTTPClient, credential: credential, scope: azureTokenScope(baseURL)}
 	}
 
 	client := openai.NewClientWithConfig(defaultConfig)
