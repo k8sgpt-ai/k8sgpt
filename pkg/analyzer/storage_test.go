@@ -25,6 +25,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -251,6 +252,86 @@ func TestStorageAnalyzer(t *testing.T) {
 			if totalErrors != tt.expectedErrors {
 				t.Errorf("Expected %d errors, got %d", tt.expectedErrors, totalErrors)
 			}
+		})
+	}
+}
+
+func TestStorageAnalyzerPendingClaimEvents(t *testing.T) {
+	pvc := &v1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "default", UID: "claim-uid"},
+		Status:     v1.PersistentVolumeClaimStatus{Phase: v1.ClaimPending},
+	}
+	event := func(eventType, reason string, second int64) *v1.Event {
+		return &v1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: reason, Namespace: pvc.Namespace},
+			InvolvedObject: v1.ObjectReference{
+				Kind:      "PersistentVolumeClaim",
+				Namespace: pvc.Namespace,
+				Name:      pvc.Name,
+				UID:       pvc.UID,
+			},
+			Type:          eventType,
+			Reason:        reason,
+			LastTimestamp: metav1.Unix(second, 0),
+		}
+	}
+	pending := []string{"PersistentVolumeClaim data is in Pending state"}
+
+	tests := []struct {
+		name   string
+		events []runtime.Object
+		want   []string
+	}{
+		{
+			name: "no events",
+			want: pending,
+		},
+		{
+			name:   "waiting for the first pod",
+			events: []runtime.Object{event(v1.EventTypeNormal, "WaitForFirstConsumer", 1)},
+		},
+		{
+			name: "resolved failure, now waiting for the first pod",
+			events: []runtime.Object{
+				event(v1.EventTypeWarning, "ProvisioningFailed", 1),
+				event(v1.EventTypeNormal, "WaitForFirstConsumer", 2),
+			},
+		},
+		{
+			name: "pod using the claim cannot be scheduled",
+			events: []runtime.Object{
+				event(v1.EventTypeNormal, "WaitForFirstConsumer", 1),
+				event(v1.EventTypeNormal, "WaitForPodScheduled", 2),
+			},
+			want: pending,
+		},
+		{
+			name: "provisioning failed after the first pod came",
+			events: []runtime.Object{
+				event(v1.EventTypeNormal, "WaitForFirstConsumer", 1),
+				event(v1.EventTypeWarning, "ProvisioningFailed", 2),
+			},
+			want: pending,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := StorageAnalyzer{}.Analyze(common.Analyzer{
+				Client: &kubernetes.Client{
+					Client: fake.NewSimpleClientset(append([]runtime.Object{pvc}, tt.events...)...),
+				},
+				Context:   context.Background(),
+				Namespace: pvc.Namespace,
+			})
+			require.NoError(t, err)
+
+			var got []string
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			require.Equal(t, tt.want, got)
 		})
 	}
 }
