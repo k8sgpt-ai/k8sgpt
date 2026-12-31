@@ -230,6 +230,7 @@ func isGKEBuiltInIngressClass(className string) bool {
 
 // isAnnotationBackend reports whether the AWS Load Balancer Controller reads this backend from an annotation. The name
 // is then that of an action, such as ssl-redirect, and there is usually no Service with that name.
+// Any backend whose port is named use-annotation is skipped, whichever controller serves the Ingress.
 func isAnnotationBackend(backend *networkingv1.IngressServiceBackend) bool {
 	return backend.Port.Name == "use-annotation"
 }
