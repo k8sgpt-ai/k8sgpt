@@ -14,11 +14,17 @@ limitations under the License.
 package ai
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	vertexgenai "cloud.google.com/go/vertexai/genai"
 	googlegenai "github.com/google/generative-ai-go/genai"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/api/option"
 )
 
 func TestGoogleAICandidateText(t *testing.T) {
@@ -72,5 +78,32 @@ func TestVertexAICandidateText(t *testing.T) {
 		assert.ErrorContains(t, err, "finish reason: FinishReasonRecitation")
 		assert.ErrorContains(t, err, "blocked for recitation")
 		assert.ErrorContains(t, err, "HarmCategoryHarassment")
+	})
+}
+
+func TestGoogleGetCompletionWithoutCandidates(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"usageMetadata":{"promptTokenCount":10}}`)
+	}))
+	defer server.Close()
+	ctx := context.Background()
+
+	t.Run("google", func(t *testing.T) {
+		sdk, err := googlegenai.NewClient(ctx, option.WithAPIKey("test-key"), option.WithEndpoint(server.URL), option.WithHTTPClient(server.Client()))
+		require.NoError(t, err)
+		client := &GoogleGenAIClient{client: sdk, model: "gemini-pro", maxTokens: 100}
+		defer client.Close()
+		_, err = client.GetCompletion(ctx, "test")
+		require.ErrorContains(t, err, "no completion returned")
+	})
+
+	t.Run("vertexai", func(t *testing.T) {
+		sdk, err := vertexgenai.NewClient(ctx, "project", VERTEXAI_DEFAULT_REGION, vertexgenai.WithREST(), option.WithEndpoint(server.URL), option.WithHTTPClient(server.Client()))
+		require.NoError(t, err)
+		client := &GoogleVertexAIClient{client: sdk, model: "gemini-pro", maxTokens: 100}
+		defer client.Close()
+		_, err = client.GetCompletion(ctx, "test")
+		require.ErrorContains(t, err, "no completion returned")
 	})
 }

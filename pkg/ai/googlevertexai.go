@@ -150,14 +150,6 @@ func (g *GoogleVertexAIClient) GetCompletion(ctx context.Context, prompt string)
 	}
 
 	if len(resp.Candidates) == 0 {
-		if resp.PromptFeedback.BlockReason > 0 {
-			for _, r := range resp.PromptFeedback.SafetyRatings {
-				if !r.Blocked {
-					continue
-				}
-				return "", fmt.Errorf("completion blocked due to %v with probability %v", r.Category.String(), r.Probability.String())
-			}
-		}
 		return "", errors.New("no completion returned; unknown reason")
 	}
 
