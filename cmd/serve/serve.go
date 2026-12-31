@@ -44,7 +44,9 @@ var (
 	mcpPort     string
 	mcpHTTP     bool
 	// filters can be injected into the server (repeatable flag)
-	filters []string
+	filters   []string
+	kubeQPS   float64
+	kubeBurst int
 )
 
 var ServeCmd = &cobra.Command{
@@ -219,6 +221,8 @@ var ServeCmd = &cobra.Command{
 			Token:       aiProvider.Password,
 			Logger:      logger,
 			Filters:     filters,
+			KubeQPS:     kubeQPS,
+			KubeBurst:   kubeBurst,
 		}
 		go func() {
 			if err := server.ServeMetrics(); err != nil {
@@ -309,4 +313,7 @@ func init() {
 	ServeCmd.Flags().BoolVarP(&mcpHTTP, "mcp-http", "", false, "Enable HTTP mode for MCP server")
 	// allow injecting filters into the running server (repeatable)
 	ServeCmd.Flags().StringSliceVar(&filters, "filter", []string{}, "Filter to apply (can be specified multiple times)")
+	// client-side rate limits for the Kubernetes API
+	ServeCmd.Flags().Float64Var(&kubeQPS, "kube-client-qps", 0, "Client-side QPS for the Kubernetes API server (0 keeps the client-go default of 5; negative values are ignored)")
+	ServeCmd.Flags().IntVar(&kubeBurst, "kube-client-burst", 0, "Client-side burst for the Kubernetes API server (0 keeps the client-go default of 10; negative values are ignored)")
 }

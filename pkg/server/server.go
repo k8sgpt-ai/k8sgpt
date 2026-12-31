@@ -56,6 +56,8 @@ type Config struct {
 	Logger         *zap.Logger
 	// Filters can be injected into the server to limit analysis to specific analyzers
 	Filters        []string
+	KubeQPS        float64
+	KubeBurst      int
 	metricsServer  *http.Server
 	listener       net.Listener
 	EnableHttp     bool
@@ -103,7 +105,10 @@ func (s *Config) Serve() error {
 
 	s.listener = lis
 	s.ConfigHandler = &config.Handler{ShutdownFunc: s.Shutdown}
-	s.AnalyzeHandler = &analyze.Handler{}
+	s.AnalyzeHandler = &analyze.Handler{
+		KubeQPS:   s.KubeQPS,
+		KubeBurst: s.KubeBurst,
+	}
 	s.QueryHandler = &query.Handler{}
 	s.Logger.Info(fmt.Sprintf("binding api to %s", s.Port))
 	grpcServerUnaryInterceptor := grpc.UnaryInterceptor(LogInterceptor(s.Logger))

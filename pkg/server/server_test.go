@@ -31,6 +31,8 @@ func TestServe(t *testing.T) {
 		Port:       "50059",
 		Logger:     logger,
 		EnableHttp: false,
+		KubeQPS:    50,
+		KubeBurst:  100,
 	}
 
 	serveErr := make(chan error, 1)
@@ -41,6 +43,9 @@ func TestServe(t *testing.T) {
 	// Wait until the server is ready to accept connections
 	err := waitForPort("localhost:50059", 10*time.Second)
 	assert.NoError(t, err, "Server should start without error")
+	require.NotNil(t, s.AnalyzeHandler, "AnalyzeHandler should be initialized")
+	assert.Equal(t, float64(50), s.AnalyzeHandler.KubeQPS, "AnalyzeHandler should receive KubeQPS from Config")
+	assert.Equal(t, 100, s.AnalyzeHandler.KubeBurst, "AnalyzeHandler should receive KubeBurst from Config")
 
 	conn, err := grpc.Dial("localhost:50059", grpc.WithInsecure())
 	assert.NoError(t, err, "Should be able to dial the server")

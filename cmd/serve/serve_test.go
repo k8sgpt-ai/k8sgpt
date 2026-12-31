@@ -120,3 +120,36 @@ func TestResolveBackendPrefersEnvOverDefaultProvider(t *testing.T) {
 		t.Fatalf("expected K8SGPT_BACKEND to override configured default provider, got %q", got)
 	}
 }
+
+func TestServeRateLimitFlags(t *testing.T) {
+	qpsFlag := ServeCmd.Flags().Lookup("kube-client-qps")
+	if qpsFlag == nil {
+		t.Fatal("expected --kube-client-qps flag to be registered")
+	}
+	if qpsFlag.DefValue != "0" {
+		t.Fatalf("expected --kube-client-qps default to be 0, got %q", qpsFlag.DefValue)
+	}
+
+	burstFlag := ServeCmd.Flags().Lookup("kube-client-burst")
+	if burstFlag == nil {
+		t.Fatal("expected --kube-client-burst flag to be registered")
+	}
+	if burstFlag.DefValue != "0" {
+		t.Fatalf("expected --kube-client-burst default to be 0, got %q", burstFlag.DefValue)
+	}
+
+	prevQPS, prevBurst := kubeQPS, kubeBurst
+	t.Cleanup(func() {
+		kubeQPS, kubeBurst = prevQPS, prevBurst
+	})
+
+	if err := ServeCmd.Flags().Parse([]string{"--kube-client-qps=50", "--kube-client-burst=100"}); err != nil {
+		t.Fatalf("failed to parse rate-limit flags: %v", err)
+	}
+	if kubeQPS != 50 {
+		t.Fatalf("expected kubeQPS=50, got %v", kubeQPS)
+	}
+	if kubeBurst != 100 {
+		t.Fatalf("expected kubeBurst=100, got %d", kubeBurst)
+	}
+}
