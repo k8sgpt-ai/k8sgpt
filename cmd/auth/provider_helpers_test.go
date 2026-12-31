@@ -82,6 +82,35 @@ func TestUpdateCommandPersistsAzureAPIVersion(t *testing.T) {
 	}
 }
 
+func TestUpdateCommandKeepsTemperature(t *testing.T) {
+	configureTestViper(t)
+	resetAuthFlagState(t)
+
+	viper.Set("ai", ai.AIConfiguration{
+		Providers: []ai.AIProvider{{Name: "openai", Model: "gpt-4o", Temperature: 0.2}},
+	})
+	if err := viper.WriteConfig(); err != nil {
+		t.Fatalf("failed to write initial config: %v", err)
+	}
+
+	// Start as a new process does: --temperature holds its default and is not set.
+	updateCmd.Flags().Lookup("temperature").Changed = false
+	temperature = 0.7
+
+	setFlag(t, updateCmd, "backend", "openai")
+	setFlag(t, updateCmd, "model", "gpt-4o-mini")
+
+	updateCmd.Run(updateCmd, nil)
+
+	var cfg ai.AIConfiguration
+	if err := viper.UnmarshalKey("ai", &cfg); err != nil {
+		t.Fatalf("failed to unmarshal ai config: %v", err)
+	}
+	if cfg.Providers[0].Temperature != 0.2 {
+		t.Fatalf("expected temperature to stay 0.2, got %v", cfg.Providers[0].Temperature)
+	}
+}
+
 func TestNewAIProviderFromAuthFlagsIncludesAzureAPIVersion(t *testing.T) {
 	resetAuthFlagState(t)
 
