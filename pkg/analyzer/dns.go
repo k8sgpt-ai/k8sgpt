@@ -111,7 +111,8 @@ func (DNSAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 	readyPods := 0
 	readyNodes := map[string]struct{}{}
 	for _, pod := range pods.Items {
-		if pod.DeletionTimestamp != nil {
+		// An evicted or completed pod is a leftover: another pod has replaced it, and it never gets ready again.
+		if pod.DeletionTimestamp != nil || pod.Status.Phase == v1.PodFailed || pod.Status.Phase == v1.PodSucceeded {
 			continue
 		}
 		ready := dnsIsPodReady(pod)

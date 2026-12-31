@@ -355,3 +355,22 @@ func TestDNSAnalyzerTerminatingPodIgnored(t *testing.T) {
 	)
 	require.Empty(t, got)
 }
+
+func TestDNSAnalyzerEvictedPodIgnored(t *testing.T) {
+	evicted := dnsPod("coredns-old", "n1", false)
+	evicted.Status.Phase = v1.PodFailed
+	evicted.Status.Reason = "Evicted"
+	got := runDNSAnalyzer(t, "",
+		dnsService(), dnsNode("n1"), dnsNode("n2"),
+		evicted, dnsPod("coredns-a", "n1", true), dnsPod("coredns-b", "n2", true),
+	)
+	require.Empty(t, got)
+}
+
+func TestDNSAnalyzerOnlyEvictedPodLeft(t *testing.T) {
+	evicted := dnsPod("coredns-old", "n1", false)
+	evicted.Status.Phase = v1.PodFailed
+	got := runDNSAnalyzer(t, "", dnsService(), dnsNode("n1"), evicted)
+	require.Len(t, got, 1)
+	requireContains(t, got["kube-system/kube-dns"], "has none of its 1 pods ready")
+}
