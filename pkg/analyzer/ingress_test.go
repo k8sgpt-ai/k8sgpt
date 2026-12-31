@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -515,6 +516,7 @@ func TestIngressAnalyzerDefaultBackendExistingService(t *testing.T) {
 				Name:      "existing-default-svc",
 				Namespace: "default",
 			},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}},
 		},
 		&networkingv1.Ingress{
 			ObjectMeta: metav1.ObjectMeta{
@@ -556,4 +558,86 @@ func strPtr(s string) *string {
 
 func pathTypePtr(p networkingv1.PathType) *networkingv1.PathType {
 	return &p
+}
+
+func TestIngressAnalyzerServicePort(t *testing.T) {
+	number := func(n int32) networkingv1.ServiceBackendPort { return networkingv1.ServiceBackendPort{Number: n} }
+	named := func(n string) networkingv1.ServiceBackendPort { return networkingv1.ServiceBackendPort{Name: n} }
+	web := corev1.ServiceSpec{Ports: []corev1.ServicePort{
+		{Name: "http", Port: 8080, TargetPort: intstr.FromInt32(3000)},
+		{Name: "metrics", Port: 9090, TargetPort: intstr.FromString("prom")},
+	}}
+
+	tests := []struct {
+		name string
+		svc  corev1.ServiceSpec
+		port networkingv1.ServiceBackendPort
+		want string // text of the failure; empty means no result
+	}{
+		{name: "number of a port", svc: web, port: number(8080)},
+		{name: "name of a port", svc: web, port: named("metrics")},
+		{
+			name: "number that no port has",
+			svc:  web,
+			port: number(80),
+			want: "Ingress uses port 80 of the service default/web, but the service only has 8080 (http), 9090 (metrics).",
+		},
+		{
+			name: "name that no port has",
+			svc:  web,
+			port: named("https"),
+			want: "Ingress uses port https of the service default/web, but the service only has 8080 (http), 9090 (metrics).",
+		},
+		{
+			name: "port without a name",
+			svc:  corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8080}}},
+			port: named("http"),
+			want: "Ingress uses port http of the service default/web, but the service only has 8080.",
+		},
+		{
+			name: "headless service without ports",
+			svc:  corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone},
+			port: number(80),
+			want: "Ingress uses port 80 of the service default/web, but the service has no ports.",
+		},
+		{name: "targetPort, which ingress-nginx accepts", svc: web, port: number(3000)},
+		{name: "named targetPort, which ingress-nginx accepts", svc: web, port: named("prom")},
+		{
+			name: "ExternalName service",
+			svc:  corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: "example.com"},
+			port: number(443),
+		},
+		{name: "backend in an AWS annotation", svc: web, port: named("use-annotation")},
+	}
+	for _, tt := range tests {
+		backend := networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "web", Port: tt.port}}
+		className := "gce"
+		for where, spec := range map[string]networkingv1.IngressSpec{
+			"default backend": {IngressClassName: &className, DefaultBackend: &backend},
+			"path": {IngressClassName: &className, Rules: []networkingv1.IngressRule{{
+				IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+					Paths: []networkingv1.HTTPIngressPath{{Path: "/", Backend: backend}},
+				}},
+			}}},
+		} {
+			t.Run(tt.name+" in a "+where, func(t *testing.T) {
+				results, err := IngressAnalyzer{}.Analyze(common.Analyzer{
+					Client: &kubernetes.Client{Client: fake.NewSimpleClientset(
+						&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"}, Spec: tt.svc},
+						&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "default"}, Spec: spec},
+					)},
+					Context:   context.Background(),
+					Namespace: "default",
+				})
+				require.NoError(t, err)
+				if tt.want == "" {
+					require.Empty(t, results)
+					return
+				}
+				require.Len(t, results, 1)
+				require.Len(t, results[0].Error, 1)
+				require.Equal(t, tt.want, results[0].Error[0].Text)
+			})
+		}
+	}
 }
