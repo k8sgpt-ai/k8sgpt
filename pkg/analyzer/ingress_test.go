@@ -641,3 +641,65 @@ func TestIngressAnalyzerServicePort(t *testing.T) {
 		}
 	}
 }
+
+func TestIngressAnalyzerSkipsAnnotationBackends(t *testing.T) {
+	redirect := networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
+		Name: "ssl-redirect",
+		Port: networkingv1.ServiceBackendPort{Name: "use-annotation"},
+	}}
+	missing := networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
+		Name: "web",
+		Port: networkingv1.ServiceBackendPort{Number: 80},
+	}}
+
+	tests := []struct {
+		name           string
+		defaultBackend *networkingv1.IngressBackend
+		paths          []networkingv1.IngressBackend
+		want           []string
+	}{
+		{name: "path", paths: []networkingv1.IngressBackend{redirect}},
+		{name: "default backend", defaultBackend: &redirect},
+		{
+			name:  "path next to a missing service",
+			paths: []networkingv1.IngressBackend{redirect, missing},
+			want:  []string{"Ingress uses the service default/web which does not exist."},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			className := "gce"
+			ingress := &networkingv1.Ingress{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "shop",
+					Namespace: "default",
+					Annotations: map[string]string{
+						"alb.ingress.kubernetes.io/actions.ssl-redirect": `{"type":"redirect","redirectConfig":{"protocol":"HTTPS","port":"443","statusCode":"HTTP_301"}}`,
+					},
+				},
+				Spec: networkingv1.IngressSpec{IngressClassName: &className, DefaultBackend: tt.defaultBackend},
+			}
+			for _, backend := range tt.paths {
+				ingress.Spec.Rules = append(ingress.Spec.Rules, networkingv1.IngressRule{
+					IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+						Paths: []networkingv1.HTTPIngressPath{{Path: "/", Backend: backend}},
+					}},
+				})
+			}
+
+			results, err := IngressAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(ingress)},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			require.NoError(t, err)
+			var got []string
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got = append(got, failure.Text)
+				}
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

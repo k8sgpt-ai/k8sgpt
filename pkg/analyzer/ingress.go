@@ -105,7 +105,7 @@ func (IngressAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		}
 
 		// check default backend
-		if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
+		if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil && !isAnnotationBackend(ing.Spec.DefaultBackend.Service) {
 			svc, err := a.Client.GetClient().CoreV1().Services(ing.Namespace).Get(a.Context, ing.Spec.DefaultBackend.Service.Name, metav1.GetOptions{})
 			if err != nil {
 				doc := apiDoc.GetApiDocV2("spec.defaultBackend.service")
@@ -138,7 +138,7 @@ func (IngressAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				for _, path := range rule.HTTP.Paths {
 					// a path can point at a resource backend instead, in which case
 					// there is no service to look up
-					if path.Backend.Service == nil {
+					if path.Backend.Service == nil || isAnnotationBackend(path.Backend.Service) {
 						continue
 					}
 					svc, err := a.Client.GetClient().CoreV1().Services(ing.Namespace).Get(a.Context, path.Backend.Service.Name, metav1.GetOptions{})
@@ -228,11 +228,16 @@ func isGKEBuiltInIngressClass(className string) bool {
 	return className == "gce" || className == "gce-internal"
 }
 
+// isAnnotationBackend reports whether the AWS Load Balancer Controller reads this backend from an annotation. The name
+// is then that of an action, such as ssl-redirect, and there is usually no Service with that name.
+func isAnnotationBackend(backend *networkingv1.IngressServiceBackend) bool {
+	return backend.Port.Name == "use-annotation"
+}
+
 // serviceHasIngressPort reports whether an Ingress backend can use this port of the Service.
 func serviceHasIngressPort(svc *corev1.Service, port networkingv1.ServiceBackendPort) bool {
-	// ingress-nginx passes the port of an ExternalName Service on as it is. The AWS Load Balancer Controller reads the
-	// real backend from an annotation when the port is named use-annotation.
-	if svc.Spec.Type == corev1.ServiceTypeExternalName || port.Name == "use-annotation" {
+	// ingress-nginx passes the port of an ExternalName Service on as it is.
+	if svc.Spec.Type == corev1.ServiceTypeExternalName {
 		return true
 	}
 	want := ingressPortString(port)
