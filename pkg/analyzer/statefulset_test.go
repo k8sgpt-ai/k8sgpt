@@ -603,6 +603,7 @@ func TestStatefulSetAnalyzerLaterPodCreateEvent(t *testing.T) {
 		evtType string
 		reason  string
 		message string
+		created bool // example-1 exists
 		want    []string
 	}{
 		{
@@ -619,6 +620,13 @@ func TestStatefulSetAnalyzerLaterPodCreateEvent(t *testing.T) {
 			evtType: corev1.EventTypeNormal,
 			reason:  "SuccessfulCreate",
 			message: "create Pod example-0 in StatefulSet example successful",
+		},
+		{
+			name:    "created since the last failure",
+			evtType: corev1.EventTypeWarning,
+			reason:  "FailedCreate",
+			message: `create Pod example-1 in StatefulSet example failed error: pods "example-1" is forbidden: exceeded quota: pods, requested: pods=1, used: pods=1, limited: pods=1`,
+			created: true,
 		},
 	}
 	for _, tt := range tests {
@@ -665,6 +673,15 @@ func TestStatefulSetAnalyzerLaterPodCreateEvent(t *testing.T) {
 					LastTimestamp: metav1.Now(),
 				},
 			)
+			if tt.created {
+				_, err := clientset.CoreV1().Pods("default").Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "example-1", Namespace: "default"},
+					Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+				}, metav1.CreateOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			analysisResults, err := StatefulSetAnalyzer{}.Analyze(common.Analyzer{
 				Client:    &kubernetes.Client{Client: clientset},
 				Context:   context.Background(),

@@ -130,10 +130,11 @@ func (c *AnthropicClient) GetCompletion(ctx context.Context, prompt string) (str
 			}
 		}
 	}
-	if len(textBlocks) == 0 {
-		return "", errors.New("anthropic response did not include any text content")
+	completion := strings.Join(textBlocks, "\n")
+	if err := checkCompletionContent(completion, string(message.StopReason)); err != nil {
+		return "", err
 	}
-	return strings.Join(textBlocks, "\n"), nil
+	return completion, nil
 }
 
 // anthropicRejectsSamplingParams reports whether err is Anthropic's 400 for a temperature, top_p or

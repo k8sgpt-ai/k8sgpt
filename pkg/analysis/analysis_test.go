@@ -1089,3 +1089,40 @@ func TestRunCustomAnalysisClientErrorReleasesSemaphore(t *testing.T) {
 		"Client creation error for second analyzer",
 	}, analysisObj.Errors)
 }
+
+// blankSecondAnswer is an AI client whose second answer is blank.
+type blankSecondAnswer struct {
+	ai.NoOpAIClient
+	calls int
+}
+
+func (c *blankSecondAnswer) GetCompletion(context.Context, string) (string, error) {
+	c.calls++
+	if c.calls == 2 {
+		return "", fmt.Errorf("%w (finish reason: length)", ai.ErrEmptyCompletion)
+	}
+	return fmt.Sprintf("answer %d", c.calls), nil
+}
+
+func TestGetAIResultsKeepsFindingsAfterABlankAnswer(t *testing.T) {
+	disabledCache := cache.New("disabled-cache")
+	disabledCache.DisableCache()
+	a := &Analysis{
+		Context:  context.Background(),
+		AIClient: &blankSecondAnswer{},
+		Cache:    disabledCache,
+		Results: []common.Result{
+			{Kind: "Service", Name: "shop/api", Error: []common.Failure{{Text: "first"}}},
+			{Kind: "Service", Name: "shop/db", Error: []common.Failure{{Text: "second"}}},
+			{Kind: "Service", Name: "shop/web", Error: []common.Failure{{Text: "third"}}},
+		},
+	}
+
+	require.NoError(t, a.GetAIResults("json", false))
+
+	require.Equal(t, "answer 1", a.Results[0].Details)
+	require.Empty(t, a.Results[1].Details)
+	require.Equal(t, "answer 3", a.Results[2].Details)
+	require.Len(t, a.Errors, 1)
+	require.Contains(t, a.Errors[0], "[Service shop/db] received an empty completion")
+}
