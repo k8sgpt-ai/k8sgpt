@@ -15,6 +15,8 @@ package analyzer
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
@@ -23,6 +25,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
+
+// generatedPodName matches the pod name in messages like `pods "backup-x7k2p" is forbidden` and
+// `Pod "backup-x7k2p" is invalid`.
+var generatedPodName = regexp.MustCompile(`\b([Pp]ods?) "[^"]+"`)
 
 type JobAnalyzer struct{}
 
@@ -110,6 +116,40 @@ func (analyzer JobAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) 
 			}
 
 			failures = append(failures, failure)
+		}
+
+		// A Job whose pods are rejected by a quota or an admission policy stays
+		// without pods, a failed count or a condition. Only its events tell. A Job
+		// with running pods still makes progress, so it is left alone.
+		suspended := Job.Spec.Suspend != nil && *Job.Spec.Suspend
+		if !suspended && failedCond == nil && Job.Status.Active == 0 && Job.Status.Failed == 0 && !jobHasSucceeded(Job) {
+			evt, err := util.FetchLatestEvent(a.Context, a.Client, corev1.ObjectReference{
+				Kind:      kind,
+				Namespace: Job.Namespace,
+				Name:      Job.Name,
+				UID:       Job.UID,
+			}, "FailedCreate", "SuccessfulCreate")
+			if err == nil && evt != nil && evt.Reason == "FailedCreate" && evt.Message != "" {
+				// Every attempt has a new pod name, and repeated events get a prefix.
+				// Leave both out, so that the same finding reads the same in every
+				// analysis.
+				reason := strings.TrimPrefix(evt.Message, "(combined from similar events): ")
+				reason = generatedPodName.ReplaceAllString(reason, "$1")
+				failures = append(failures, common.Failure{
+					Text:          fmt.Sprintf("Job %s cannot create its pods: %s", Job.Name, reason),
+					KubernetesDoc: apiDoc.GetApiDocV2("spec.template"),
+					Sensitive: []common.Sensitive{
+						{
+							Unmasked: Job.Namespace,
+							Masked:   util.MaskString(Job.Namespace),
+						},
+						{
+							Unmasked: Job.Name,
+							Masked:   util.MaskString(Job.Name),
+						},
+					},
+				})
+			}
 		}
 
 		if len(failures) > 0 {
