@@ -195,7 +195,8 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 // Kubernetes leaves such a port out of the endpoints and sends no event about it, so connections to it fail.
 // If the pods cannot be listed, it returns none, so that the other findings of the Service still count.
 func missingTargetPorts(a common.Analyzer, svc *v1.Service, withEndpoints map[string]bool) []common.Failure {
-	// Clients of a headless Service connect to its pods directly, so such a port does no harm while there are addresses.
+	// A headless Service with addresses is skipped on purpose, because its clients can connect to the pods directly.
+	// A ServiceMonitor still goes by the port name in the endpoints, so Prometheus has no target for such a port.
 	if svc.Spec.ClusterIP == v1.ClusterIPNone && len(withEndpoints) > 0 {
 		return nil
 	}
