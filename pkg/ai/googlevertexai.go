@@ -186,7 +186,7 @@ func (g *GoogleVertexAIClient) GetCompletion(ctx context.Context, prompt string)
 // the blocked prompts and safety stops into errors before they get here.
 func vertexAICandidateText(got *genai.Candidate) (string, error) {
 	if got.Content == nil || len(got.Content.Parts) == 0 {
-		return "", fmt.Errorf("completion returned no content; finish reason: %v, finish message: %q, safety ratings: %v",
+		return "", fmt.Errorf("%w (finish reason: %v, finish message: %q, safety ratings: %v)", ErrEmptyCompletion,
 			got.FinishReason.String(), got.FinishMessage, blockedVertexAIRatings(got.SafetyRatings))
 	}
 
