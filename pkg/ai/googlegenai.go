@@ -117,7 +117,7 @@ func (c *GoogleGenAIClient) GetCompletion(ctx context.Context, prompt string) (s
 // the blocked prompts and safety stops into errors before they get here.
 func googleAICandidateText(got *genai.Candidate) (string, error) {
 	if got.Content == nil || len(got.Content.Parts) == 0 {
-		return "", fmt.Errorf("completion returned no content; finish reason: %v, safety ratings: %v",
+		return "", fmt.Errorf("%w (finish reason: %v, safety ratings: %v)", ErrEmptyCompletion,
 			got.FinishReason.String(), blockedGoogleAIRatings(got.SafetyRatings))
 	}
 

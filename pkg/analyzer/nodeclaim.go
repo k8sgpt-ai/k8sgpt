@@ -15,6 +15,7 @@ package analyzer
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
@@ -23,9 +24,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// NodeClaimAnalyzer reports Karpenter v1 NodeClaims whose Launched,
-// Registered or Initialized condition is False, which usually means the
-// node a pending pod is waiting for will never become ready.
+// NodeClaimAnalyzer reports Karpenter v1 NodeClaims whose launch failed or
+// whose Registered or Initialized condition doesn't become True, which usually
+// means the node a pending pod is waiting for will never become ready.
 type NodeClaimAnalyzer struct{}
 
 var nodeClaimGVR = schema.GroupVersionResource{
@@ -40,6 +41,28 @@ var nodeClaimLifecycleConditions = map[string]struct{}{
 	"Launched":    {},
 	"Registered":  {},
 	"Initialized": {},
+}
+
+// nodeClaimGracePeriod is how long a node may take to register and initialize.
+// Karpenter deletes a NodeClaim that has not registered after 15 minutes.
+const nodeClaimGracePeriod = 10 * time.Minute
+
+// nodeClaimConditionFailed reports whether a lifecycle condition is a problem.
+// Karpenter hardly ever sets these conditions to False: a launch that failed
+// stays Unknown with the reason of the failure, and the condition of a node that
+// doesn't register or initialize stays Unknown too.
+func nodeClaimConditionFailed(conditionType, status, reason, lastTransitionTime string) bool {
+	switch {
+	case status == "False":
+		return true
+	case status != "Unknown" || reason == "" || reason == "AwaitingReconciliation":
+		// True, or Karpenter has not got to this step yet.
+		return false
+	case conditionType == "Launched":
+		return true
+	}
+	since, err := time.Parse(time.RFC3339, lastTransitionTime)
+	return err == nil && time.Since(since) > nodeClaimGracePeriod
 }
 
 func (NodeClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
@@ -90,13 +113,14 @@ func (NodeClaimAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			if !ok {
 				continue
 			}
-			if _, tracked := nodeClaimLifecycleConditions[conditionType]; !tracked || status != "False" {
-				continue
-			}
 			reason, _ := condition["reason"].(string)
 			message, _ := condition["message"].(string)
+			lastTransitionTime, _ := condition["lastTransitionTime"].(string)
+			if _, tracked := nodeClaimLifecycleConditions[conditionType]; !tracked || !nodeClaimConditionFailed(conditionType, status, reason, lastTransitionTime) {
+				continue
+			}
 
-			text := fmt.Sprintf("NodeClaim %s condition %s=False", name, conditionType)
+			text := fmt.Sprintf("NodeClaim %s condition %s=%s", name, conditionType, status)
 			if reason != "" {
 				text += ": " + reason
 			}
