@@ -501,6 +501,7 @@ func TestWebhookAnalyzersServicePort(t *testing.T) {
 	}
 	noSelector := https
 	noSelector.Selector = nil
+	headless := v1.ServiceSpec{Selector: https.Selector, ClusterIP: v1.ClusterIPNone}
 	external := v1.ServiceSpec{Type: v1.ServiceTypeExternalName, ExternalName: "example.com", Ports: https.Ports}
 	running := webhookBackendPod("server", v1.PodRunning)
 
@@ -539,6 +540,7 @@ func TestWebhookAnalyzersServicePort(t *testing.T) {
 			},
 		},
 		{name: "ExternalName service", spec: external},
+		{name: "headless service without ports", spec: headless, pods: []runtime.Object{running}},
 	}
 	for _, tt := range tests {
 		clientConfig := admissionregistrationv1.WebhookClientConfig{
