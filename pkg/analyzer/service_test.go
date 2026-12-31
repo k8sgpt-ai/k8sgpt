@@ -25,6 +25,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -700,6 +701,23 @@ func TestServiceAnalyzerMissingTargetPort(t *testing.T) {
 			want:     []string{wantMetrics},
 		},
 		{
+			name:     "one port is missing and the other waits for a pending pod",
+			ports:    []v1.ServicePort{http, metrics},
+			selector: selector,
+			pod:      pod(v1.PodPending, containerPort("http", 8080, v1.ProtocolTCP)),
+			want:     []string{wantMetrics, "Service has no endpoints, expected label app=web"},
+		},
+		{
+			name:     "both ports are missing",
+			ports:    []v1.ServicePort{metrics, servicePort("admin", 9091, intstr.FromString("admin"))},
+			selector: selector,
+			pod:      pod(v1.PodRunning, containerPort("http", 8080, v1.ProtocolTCP)),
+			want: []string{
+				wantMetrics,
+				"Service port 9091 has no endpoints, expected a container port named admin (TCP), but the pods only have http (TCP)",
+			},
+		},
+		{
 			name:     "same name with another protocol",
 			ports:    []v1.ServicePort{http},
 			selector: selector,
@@ -774,13 +792,13 @@ func TestServiceAnalyzerMissingTargetPort(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			endpoints := &v1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"}}
+			endpoints := &v1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"}} //nolint:staticcheck // the analyzer still reads Endpoints
 			if len(tt.endpoints) > 0 {
-				subset := v1.EndpointSubset{Addresses: []v1.EndpointAddress{{IP: "10.0.0.1"}}}
+				subset := v1.EndpointSubset{Addresses: []v1.EndpointAddress{{IP: "10.0.0.1"}}} //nolint:staticcheck // the analyzer still reads Endpoints
 				for _, name := range tt.endpoints {
 					subset.Ports = append(subset.Ports, v1.EndpointPort{Name: name, Port: 8080, Protocol: v1.ProtocolTCP})
 				}
-				endpoints.Subsets = []v1.EndpointSubset{subset}
+				endpoints.Subsets = []v1.EndpointSubset{subset} //nolint:staticcheck // the analyzer still reads Endpoints
 			}
 			svc := &v1.Service{
 				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
@@ -805,6 +823,54 @@ func TestServiceAnalyzerMissingTargetPort(t *testing.T) {
 				got = append(got, failure.Text)
 			}
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// The target port check is the only one that lists Services and pods, so without that access the other findings stay.
+func TestServiceAnalyzerKeepsFindingsWithoutTargetPortCheck(t *testing.T) {
+	object := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: "default"} }
+	spec := v1.ServiceSpec{
+		Selector: map[string]string{"app": "web"},
+		Ports: []v1.ServicePort{
+			{Name: "http", Port: 80, TargetPort: intstr.FromString("http"), Protocol: v1.ProtocolTCP},
+			{Name: "metrics", Port: 9090, TargetPort: intstr.FromString("prom"), Protocol: v1.ProtocolTCP},
+		},
+	}
+	for _, resource := range []string{"services", "pods"} {
+		t.Run(resource, func(t *testing.T) {
+			client := fake.NewSimpleClientset(
+				&v1.Endpoints{ObjectMeta: object("empty")}, //nolint:staticcheck // the analyzer still reads Endpoints
+				&v1.Service{ObjectMeta: object("empty"), Spec: spec},
+				&v1.Endpoints{ //nolint:staticcheck // the analyzer still reads Endpoints
+					ObjectMeta: object("not-ready"),
+					Subsets: []v1.EndpointSubset{{ //nolint:staticcheck // the analyzer still reads Endpoints
+						NotReadyAddresses: []v1.EndpointAddress{{IP: "10.0.0.1", TargetRef: &v1.ObjectReference{Kind: "Pod", Name: "web-1"}}},
+						Ports:             []v1.EndpointPort{{Name: "http", Port: 8080, Protocol: v1.ProtocolTCP}},
+					}},
+				},
+				&v1.Service{ObjectMeta: object("not-ready"), Spec: spec},
+			)
+			client.PrependReactor("list", resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewForbidden(v1.Resource(resource), "", nil)
+			})
+
+			results, err := ServiceAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: client},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			require.NoError(t, err)
+			got := map[string][]string{}
+			for _, result := range results {
+				for _, failure := range result.Error {
+					got[result.Name] = append(got[result.Name], failure.Text)
+				}
+			}
+			require.Equal(t, map[string][]string{
+				"default/empty":     {"Service has no endpoints, expected label app=web"},
+				"default/not-ready": {"Service has not ready endpoints, pods: [Pod/web-1], expected 1"},
+			}, got)
 		})
 	}
 }

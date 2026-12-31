@@ -57,14 +57,16 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		return nil, err
 	}
 
+	// Only the check for missing target ports needs these, so without them the other findings still count.
+	services := map[string]*v1.Service{}
 	serviceList, err := a.Client.GetClient().CoreV1().Services(a.Namespace).List(a.Context, a.ListOptions())
 	if err != nil {
-		return nil, err
-	}
-	services := map[string]*v1.Service{}
-	for i := range serviceList.Items {
-		svc := &serviceList.Items[i]
-		services[svc.Namespace+"/"+svc.Name] = svc
+		fmt.Fprintln(os.Stderr, color.YellowString("Skipping the target ports of Services that have endpoints: %v", err))
+	} else {
+		for i := range serviceList.Items {
+			svc := &serviceList.Items[i]
+			services[svc.Namespace+"/"+svc.Name] = svc
+		}
 	}
 
 	var preAnalysis = map[string]common.PreAnalysis{}
@@ -84,14 +86,11 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				continue
 			}
 
-			portFailures, err := missingTargetPorts(a, svc, nil)
-			if err != nil {
-				return nil, err
-			}
+			portFailures := missingTargetPorts(a, svc, nil)
 			failures = append(failures, portFailures...)
 			selector := svc.Spec.Selector
-			if len(portFailures) > 0 {
-				selector = nil // the pods have the labels, only the port is wrong
+			if len(portFailures) > 0 && len(portFailures) == len(svc.Spec.Ports) {
+				selector = nil // the pods have the labels, and the wrong ports explain why there are no endpoints
 			}
 
 			// Sorted, so that the same finding reads the same in every analysis.
@@ -148,11 +147,7 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			}
 
 			if svc, ok := services[ep.Namespace+"/"+ep.Name]; ok {
-				portFailures, err := missingTargetPorts(a, svc, ports)
-				if err != nil {
-					return nil, err
-				}
-				failures = append(failures, portFailures...)
+				failures = append(failures, missingTargetPorts(a, svc, ports)...)
 			}
 		}
 		// fetch event
@@ -198,10 +193,11 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 
 // missingTargetPorts returns a failure for each port of the Service with a named targetPort that none of its pods has.
 // Kubernetes leaves such a port out of the endpoints and sends no event about it, so connections to it fail.
-func missingTargetPorts(a common.Analyzer, svc *v1.Service, withEndpoints map[string]bool) ([]common.Failure, error) {
+// If the pods cannot be listed, it returns none, so that the other findings of the Service still count.
+func missingTargetPorts(a common.Analyzer, svc *v1.Service, withEndpoints map[string]bool) []common.Failure {
 	// Clients of a headless Service connect to its pods directly, so such a port does no harm while there are addresses.
 	if svc.Spec.ClusterIP == v1.ClusterIPNone && len(withEndpoints) > 0 {
-		return nil, nil
+		return nil
 	}
 	var missing []v1.ServicePort
 	for _, port := range svc.Spec.Ports {
@@ -211,14 +207,15 @@ func missingTargetPorts(a common.Analyzer, svc *v1.Service, withEndpoints map[st
 	}
 	// Without a selector, the endpoints do not come from the pods.
 	if len(missing) == 0 || len(svc.Spec.Selector) == 0 {
-		return nil, nil
+		return nil
 	}
 
 	pods, err := a.Client.GetClient().CoreV1().Pods(svc.Namespace).List(a.Context, metav1.ListOptions{
 		LabelSelector: labels.SelectorFromSet(svc.Spec.Selector).String(),
 	})
 	if err != nil {
-		return nil, err
+		fmt.Fprintln(os.Stderr, color.YellowString("Skipping the target ports of Service %s/%s: %v", svc.Namespace, svc.Name, err))
+		return nil
 	}
 	podPorts := map[string]bool{} // like "http (TCP)"
 	activePods := 0
@@ -242,7 +239,7 @@ func missingTargetPorts(a common.Analyzer, svc *v1.Service, withEndpoints map[st
 		}
 	}
 	if activePods == 0 {
-		return nil, nil
+		return nil
 	}
 
 	has := "have no named ports"
@@ -266,5 +263,5 @@ func missingTargetPorts(a common.Analyzer, svc *v1.Service, withEndpoints map[st
 			Sensitive:     []common.Sensitive{},
 		})
 	}
-	return failures, nil
+	return failures
 }
