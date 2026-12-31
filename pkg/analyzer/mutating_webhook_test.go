@@ -15,6 +15,7 @@ package analyzer
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	openapi_v2 "github.com/google/gnostic/openapiv2"
@@ -489,5 +490,95 @@ func TestMutatingWebhookAnalyzerPodPhases(t *testing.T) {
 			}
 			require.Equal(t, tt.wantFailures, got)
 		})
+	}
+}
+
+func TestWebhookAnalyzersServicePort(t *testing.T) {
+	port := func(n int32) *int32 { return &n }
+	https := v1.ServiceSpec{
+		Selector: map[string]string{"app": "webhook"},
+		Ports:    []v1.ServicePort{{Name: "https", Port: 8443}, {Port: 9090}},
+	}
+	noSelector := https
+	noSelector.Selector = nil
+	external := v1.ServiceSpec{Type: v1.ServiceTypeExternalName, ExternalName: "example.com", Ports: https.Ports}
+	running := webhookBackendPod("server", v1.PodRunning)
+
+	tests := []struct {
+		name string
+		spec v1.ServiceSpec
+		port *int32 // of the webhook
+		pods []runtime.Object
+		want []string // failure texts after "Validating Webhook" or "Mutating Webhook"
+	}{
+		{name: "port of the service", spec: https, port: port(8443), pods: []runtime.Object{running}},
+		{
+			name: "port that the service does not have",
+			spec: https,
+			port: port(8444),
+			pods: []runtime.Object{running},
+			want: []string{"%s hook calls port 8444 of the service default/webhook-svc, but the service only has 8443 (https), 9090"},
+		},
+		{
+			name: "no port, so 443",
+			spec: https,
+			pods: []runtime.Object{running},
+			want: []string{"%s hook calls port 443 of the service default/webhook-svc, but the service only has 8443 (https), 9090"},
+		},
+		{
+			name: "service without a selector",
+			spec: noSelector,
+			want: []string{"%s hook calls port 443 of the service default/webhook-svc, but the service only has 8443 (https), 9090"},
+		},
+		{
+			name: "findings about pods are kept",
+			spec: https,
+			want: []string{
+				"%s hook calls port 443 of the service default/webhook-svc, but the service only has 8443 (https), 9090",
+				"No active pods found within service webhook-svc as mapped to by %s hook",
+			},
+		},
+		{name: "ExternalName service", spec: external},
+	}
+	for _, tt := range tests {
+		clientConfig := admissionregistrationv1.WebhookClientConfig{
+			Service: &admissionregistrationv1.ServiceReference{Name: "webhook-svc", Namespace: "default", Port: tt.port},
+		}
+		meta := metav1.ObjectMeta{Name: "config"}
+		for kind, webhook := range map[string]struct {
+			analyzer common.IAnalyzer
+			config   runtime.Object
+		}{
+			"Validating Webhook": {ValidatingWebhookAnalyzer{}, &admissionregistrationv1.ValidatingWebhookConfiguration{
+				ObjectMeta: meta,
+				Webhooks:   []admissionregistrationv1.ValidatingWebhook{{Name: "hook", ClientConfig: clientConfig}},
+			}},
+			"Mutating Webhook": {MutatingWebhookAnalyzer{}, &admissionregistrationv1.MutatingWebhookConfiguration{
+				ObjectMeta: meta,
+				Webhooks:   []admissionregistrationv1.MutatingWebhook{{Name: "hook", ClientConfig: clientConfig}},
+			}},
+		} {
+			t.Run(tt.name+" for a "+kind, func(t *testing.T) {
+				service := &v1.Service{ObjectMeta: metav1.ObjectMeta{Name: "webhook-svc", Namespace: "default"}, Spec: tt.spec}
+				objects := append([]runtime.Object{service, webhook.config}, tt.pods...)
+				results, err := webhook.analyzer.Analyze(common.Analyzer{
+					Client:  &kubernetes.Client{Client: fake.NewSimpleClientset(objects...)},
+					Context: context.Background(),
+				})
+				require.NoError(t, err)
+
+				var want, got []string
+				for _, text := range tt.want {
+					want = append(want, fmt.Sprintf(text, kind))
+				}
+				for _, result := range results {
+					require.Equal(t, "config/hook", result.Name)
+					for _, failure := range result.Error {
+						got = append(got, failure.Text)
+					}
+				}
+				require.Equal(t, want, got)
+			})
+		}
 	}
 }

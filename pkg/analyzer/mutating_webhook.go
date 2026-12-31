@@ -15,10 +15,12 @@ package analyzer
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -87,6 +89,17 @@ func (MutatingWebhookAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 				}
 				AnalyzerErrorsMetric.WithLabelValues(kind, webhook.Name, webhookConfig.Namespace).Set(float64(len(failures)))
 				continue
+			}
+
+			if failure := missingWebhookPort("Mutating Webhook", webhook.Name, svc, service); failure != nil {
+				failure.KubernetesDoc = apiDoc.GetApiDocV2("webhooks.clientConfig.service.port")
+				failures = append(failures, *failure)
+				// Recorded here, since without a selector there are no pods to check. Findings about pods are added below.
+				preAnalysis[webhookResultName(webhookConfig.Name, webhook.Name)] = common.PreAnalysis{
+					MutatingWebhook: webhookConfig,
+					FailureDetails:  failures,
+				}
+				AnalyzerErrorsMetric.WithLabelValues(kind, webhook.Name, webhookConfig.Namespace).Set(float64(len(failures)))
 			}
 
 			// When Service selectors are empty we defer to service analyser
@@ -183,4 +196,38 @@ func (MutatingWebhookAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 // webhook names only have to be unique inside one configuration.
 func webhookResultName(configName, webhookName string) string {
 	return configName + "/" + webhookName
+}
+
+// missingWebhookPort returns a failure if the Service of a webhook does not have the port that the API server calls.
+// Then no call reaches the webhook, whatever the state of its pods.
+func missingWebhookPort(webhookKind, webhookName string, ref *admissionregistrationv1.ServiceReference, service *corev1.Service) *common.Failure {
+	// The API server uses the port of an ExternalName Service as it is. Only a headless Service can be without ports.
+	if service.Spec.Type == corev1.ServiceTypeExternalName || len(service.Spec.Ports) == 0 {
+		return nil
+	}
+	want := int32(443) // the default of the API server
+	if ref.Port != nil {
+		want = *ref.Port
+	}
+	if slices.ContainsFunc(service.Spec.Ports, func(port corev1.ServicePort) bool { return port.Port == want }) {
+		return nil
+	}
+	return &common.Failure{
+		Text: fmt.Sprintf("%s %s calls port %d of the service %s/%s, but the service %s",
+			webhookKind, webhookName, want, ref.Namespace, ref.Name, describeServicePorts(service)),
+		Sensitive: []common.Sensitive{
+			{
+				Unmasked: webhookName,
+				Masked:   util.MaskString(webhookName),
+			},
+			{
+				Unmasked: ref.Namespace,
+				Masked:   util.MaskString(ref.Namespace),
+			},
+			{
+				Unmasked: ref.Name,
+				Masked:   util.MaskString(ref.Name),
+			},
+		},
+	}
 }

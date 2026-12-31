@@ -87,6 +87,17 @@ func (ValidatingWebhookAnalyzer) Analyze(a common.Analyzer) ([]common.Result, er
 				continue
 			}
 
+			if failure := missingWebhookPort("Validating Webhook", webhook.Name, svc, service); failure != nil {
+				failure.KubernetesDoc = apiDoc.GetApiDocV2("webhooks.clientConfig.service.port")
+				failures = append(failures, *failure)
+				// Recorded here, since without a selector there are no pods to check. Findings about pods are added below.
+				preAnalysis[webhookResultName(webhookConfig.Name, webhook.Name)] = common.PreAnalysis{
+					ValidatingWebhook: webhookConfig,
+					FailureDetails:    failures,
+				}
+				AnalyzerErrorsMetric.WithLabelValues(kind, webhook.Name, webhookConfig.Namespace).Set(float64(len(failures)))
+			}
+
 			// When Service selectors are empty we defer to service analyser
 			if len(service.Spec.Selector) == 0 {
 				continue

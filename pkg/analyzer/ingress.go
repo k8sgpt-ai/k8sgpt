@@ -246,20 +246,8 @@ func serviceHasIngressPort(svc *corev1.Service, port networkingv1.ServiceBackend
 }
 
 func missingServicePort(svc *corev1.Service, port networkingv1.ServiceBackendPort, doc string) common.Failure {
-	ports := make([]string, 0, len(svc.Spec.Ports))
-	for _, p := range svc.Spec.Ports {
-		text := strconv.Itoa(int(p.Port))
-		if p.Name != "" {
-			text = fmt.Sprintf("%s (%s)", text, p.Name)
-		}
-		ports = append(ports, text)
-	}
-	has := "has no ports"
-	if len(ports) > 0 {
-		has = "only has " + strings.Join(ports, ", ")
-	}
 	return common.Failure{
-		Text:          fmt.Sprintf("Ingress uses port %s of the service %s/%s, but the service %s.", ingressPortString(port), svc.Namespace, svc.Name, has),
+		Text:          fmt.Sprintf("Ingress uses port %s of the service %s/%s, but the service %s.", ingressPortString(port), svc.Namespace, svc.Name, describeServicePorts(svc)),
 		KubernetesDoc: doc,
 		Sensitive: []common.Sensitive{
 			{
@@ -272,6 +260,22 @@ func missingServicePort(svc *corev1.Service, port networkingv1.ServiceBackendPor
 			},
 		},
 	}
+}
+
+// describeServicePorts lists the ports that a Service has, for findings about a port that it does not have.
+func describeServicePorts(svc *corev1.Service) string {
+	if len(svc.Spec.Ports) == 0 {
+		return "has no ports"
+	}
+	ports := make([]string, 0, len(svc.Spec.Ports))
+	for _, p := range svc.Spec.Ports {
+		text := strconv.Itoa(int(p.Port))
+		if p.Name != "" {
+			text = fmt.Sprintf("%s (%s)", text, p.Name)
+		}
+		ports = append(ports, text)
+	}
+	return "only has " + strings.Join(ports, ", ")
 }
 
 func ingressPortString(port networkingv1.ServiceBackendPort) string {
