@@ -75,8 +75,8 @@ func (c *IBMWatsonxAIClient) GetCompletion(ctx context.Context, prompt string) (
 	if err != nil {
 		return "", fmt.Errorf("Expected no error, but got an error: %v", err)
 	}
-	if result.Text == "" {
-		return "", errors.New("Expected a result, but got an empty string")
+	if err := checkCompletionContent(result.Text, result.StopReason); err != nil {
+		return "", err
 	}
 	return result.Text, nil
 }

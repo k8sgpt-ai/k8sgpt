@@ -15,7 +15,11 @@ package analyzer
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
@@ -23,6 +27,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 )
+
+// attachVolumeName finds the volume that an attach event of a pod is about, as in
+// `Multi-Attach error for volume "pvc-1" Volume is already used by pod(s) web-0`.
+var attachVolumeName = regexp.MustCompile(`for volume "([^"]+)"`)
 
 type PodAnalyzer struct {
 }
@@ -78,11 +86,16 @@ func (PodAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			if hasContainerStarting(pod.Status.InitContainerStatuses) || hasContainerStarting(pod.Status.ContainerStatuses) {
 				// A Scheduled event with subsecond precision can sort after a FailedMount in the same second.
 				evt, err := util.FetchLatestWarningEvent(a.Context, a.Client, podReference)
-				if err == nil && evt != nil && isEvtErrorReason(evt.Reason) && evt.Message != "" && !isResolvedStartWarning(a, podReference, evt) {
-					failures = append(failures, common.Failure{
-						Text:      evt.Message,
-						Sensitive: []common.Sensitive{},
-					})
+				if err == nil && evt != nil {
+					// FailedAttachVolume is a warning too, so a pod without any warning needs no second request.
+					failures = append(failures, volumeAttachFailures(a, podReference)...)
+
+					if isEvtErrorReason(evt.Reason) && evt.Message != "" && !isResolvedStartWarning(a, podReference, evt) {
+						failures = append(failures, common.Failure{
+							Text:      evt.Message,
+							Sensitive: []common.Sensitive{},
+						})
+					}
 				}
 			}
 		}
@@ -269,6 +282,65 @@ func isResolvedStartWarning(a common.Analyzer, pod v1.ObjectReference, warning *
 		}
 	}
 	return false
+}
+
+// volumeAttachFailures returns, for each volume of a starting pod, why it could not be attached to the node, unless it
+// has been attached since. The latest warning alone is not enough: the attach/detach controller reports a Multi-Attach
+// error only once per volume, so another volume's event or a FailedMount can be newer while this one is still stuck.
+func volumeAttachFailures(a common.Analyzer, pod v1.ObjectReference) []common.Failure {
+	selector := fields.Set{"involvedObject.kind": pod.Kind, "involvedObject.name": pod.Name}
+	events, err := a.Client.GetClient().CoreV1().Events(pod.Namespace).List(a.Context,
+		metav1.ListOptions{FieldSelector: selector.AsSelector().String()})
+	if err != nil {
+		return nil
+	}
+
+	latest := map[string]*v1.Event{}
+	var volumesReady time.Time
+	for i := range events.Items {
+		evt := &events.Items[i]
+		if evt.InvolvedObject.Kind != pod.Kind || evt.InvolvedObject.Name != pod.Name || evt.InvolvedObject.UID != pod.UID {
+			continue
+		}
+		at := util.EventTime(evt)
+		switch evt.Reason {
+		case "FailedAttachVolume", "SuccessfulAttachVolume":
+			match := attachVolumeName.FindStringSubmatch(evt.Message)
+			if match == nil {
+				continue
+			}
+			prev, seen := latest[match[1]]
+			// Events have whole seconds. A volume is attached after its failures, so success wins a tie.
+			if !seen || at.After(util.EventTime(prev)) ||
+				(at.Equal(util.EventTime(prev)) && evt.Reason == "SuccessfulAttachVolume") {
+				latest[match[1]] = evt
+			}
+		case "Pulling", "Pulled", "Created":
+			// The kubelet gets here only after every volume is attached and mounted.
+			if at.After(volumesReady) {
+				volumesReady = at
+			}
+		}
+	}
+
+	var failures []common.Failure
+	// Sorted, so that the same finding reads the same in every analysis.
+	for _, volume := range slices.Sorted(maps.Keys(latest)) {
+		evt := latest[volume]
+		if evt.Reason != "FailedAttachVolume" || !util.EventTime(evt).After(volumesReady) {
+			continue
+		}
+		failures = append(failures, common.Failure{
+			Text: strings.TrimSpace(evt.Message),
+			Sensitive: []common.Sensitive{
+				{
+					Unmasked: volume,
+					Masked:   util.MaskString(volume),
+				},
+			},
+		})
+	}
+	return failures
 }
 
 func isErrorReason(reason string) bool {

@@ -132,7 +132,7 @@ func extractTextFromConverseOutput(output types.ConverseOutput, modelId string) 
 	}
 
 	if len(msg.Value.Content) == 0 {
-		return "", fmt.Errorf("no content returned from model: %s", modelId)
+		return "", fmt.Errorf("%w: no content returned from model: %s", ErrEmptyCompletion, modelId)
 	}
 
 	var builder strings.Builder
@@ -144,7 +144,7 @@ func extractTextFromConverseOutput(output types.ConverseOutput, modelId string) 
 	}
 
 	if builder.Len() == 0 {
-		return "", fmt.Errorf("no text content returned from model: %s", modelId)
+		return "", fmt.Errorf("%w: no text content returned from model: %s", ErrEmptyCompletion, modelId)
 	}
 
 	return builder.String(), nil
