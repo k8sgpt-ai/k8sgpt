@@ -25,6 +25,7 @@ import (
 	regv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	autov2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	networkv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -74,6 +75,7 @@ type PreAnalysis struct {
 	HorizontalPodAutoscalers autov2.HorizontalPodAutoscaler
 	PodDisruptionBudget      policyv1.PodDisruptionBudget
 	StatefulSet              appsv1.StatefulSet
+	Job                      batchv1.Job
 	NetworkPolicy            networkv1.NetworkPolicy
 	Node                     v1.Node
 	ValidatingWebhook        regv1.ValidatingWebhookConfiguration

@@ -155,6 +155,7 @@ func (analyzer JobAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) 
 		if len(failures) > 0 {
 			preAnalysis[fmt.Sprintf("%s/%s", Job.Namespace, Job.Name)] = common.PreAnalysis{
 				FailureDetails: failures,
+				Job:            Job,
 			}
 			AnalyzerErrorsMetric.WithLabelValues(kind, Job.Name, Job.Namespace).Set(float64(len(failures)))
 		}
@@ -165,6 +166,11 @@ func (analyzer JobAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) 
 			Kind:  kind,
 			Name:  key,
 			Error: value.FailureDetails,
+		}
+
+		parent, found := util.GetParent(a.Client, value.Job.ObjectMeta)
+		if found {
+			currentAnalysis.ParentObject = parent
 		}
 		a.Results = append(a.Results, currentAnalysis)
 	}

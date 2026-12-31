@@ -544,3 +544,43 @@ func TestJobAnalyzerPodsCannotBeCreated(t *testing.T) {
 		})
 	}
 }
+
+// A CronJob starts a new Job on every run, so only the parent tells which
+// CronJob the finding belongs to.
+func TestCronJobIsTheParentOfItsJobAndPod(t *testing.T) {
+	config := common.Analyzer{
+		Client: &kubernetes.Client{Client: fake.NewSimpleClientset(
+			&batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "backup", Namespace: "default"}},
+			&batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "backup-29",
+					Namespace:       "default",
+					OwnerReferences: []metav1.OwnerReference{{Kind: "CronJob", Name: "backup"}},
+				},
+				Status: batchv1.JobStatus{Failed: 1},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "backup-29-x7k2p",
+					Namespace:       "default",
+					OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "backup-29"}},
+				},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodPending,
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name:  "backup",
+						State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "Back-off pulling image"}},
+					}},
+				},
+			},
+		)},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+	for _, analyzer := range []common.IAnalyzer{JobAnalyzer{}, PodAnalyzer{}} {
+		results, err := analyzer.Analyze(config)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		require.Equal(t, "CronJob/backup", results[0].ParentObject, results[0].Kind)
+	}
+}
