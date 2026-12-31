@@ -17,6 +17,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
@@ -48,6 +49,11 @@ func cond(condType, status, reason, message string) map[string]any {
 	if message != "" {
 		c["message"] = message
 	}
+	return c
+}
+
+func condSince(c map[string]any, age time.Duration) map[string]any {
+	c["lastTransitionTime"] = time.Now().Add(-age).UTC().Format(time.RFC3339)
 	return c
 }
 
@@ -129,6 +135,48 @@ func TestNodeClaimAnalyzer(t *testing.T) {
 			name: "unknown status is not reported",
 			objects: []runtime.Object{newNodeClaim("pending", map[string]any{"conditions": []any{
 				cond("Launched", "Unknown", "", ""),
+			}})},
+			wantResults: 0,
+		},
+		{
+			name: "failed launch, which Karpenter leaves at Unknown",
+			objects: []runtime.Object{newNodeClaim("launch", map[string]any{"conditions": []any{
+				condSince(cond("Launched", "Unknown", "LaunchFailed", "Instance launch failed"), time.Minute),
+				condSince(cond("Registered", "Unknown", "NodeNotFound", "Node not registered with cluster"), time.Minute),
+				condSince(cond("Initialized", "Unknown", "AwaitingReconciliation", "object is awaiting reconciliation"), time.Minute),
+			}})},
+			wantResults:  1,
+			wantFailures: 1,
+			wantContains: []string{"Launched=Unknown: LaunchFailed: Instance launch failed"},
+		},
+		{
+			name: "node that never registers",
+			objects: []runtime.Object{newNodeClaim("lost", map[string]any{"conditions": []any{
+				condSince(cond("Launched", "True", "", ""), 14*time.Minute),
+				condSince(cond("Registered", "Unknown", "NodeNotFound", "Node not registered with cluster"), 14*time.Minute),
+				condSince(cond("Initialized", "Unknown", "AwaitingReconciliation", "object is awaiting reconciliation"), 14*time.Minute),
+			}})},
+			wantResults:  1,
+			wantFailures: 1,
+			wantContains: []string{"Registered=Unknown: NodeNotFound"},
+		},
+		{
+			name: "node that never initializes",
+			objects: []runtime.Object{newNodeClaim("gpu", map[string]any{"conditions": []any{
+				condSince(cond("Launched", "True", "", ""), 3*time.Hour),
+				condSince(cond("Registered", "True", "", ""), 3*time.Hour),
+				condSince(cond("Initialized", "Unknown", "ResourceNotRegistered", `Resource "nvidia.com/gpu" was requested but not registered`), 3*time.Hour),
+			}})},
+			wantResults:  1,
+			wantFailures: 1,
+			wantContains: []string{"Initialized=Unknown: ResourceNotRegistered"},
+		},
+		{
+			name: "node that is starting is not reported",
+			objects: []runtime.Object{newNodeClaim("starting", map[string]any{"conditions": []any{
+				condSince(cond("Launched", "Unknown", "AwaitingReconciliation", "object is awaiting reconciliation"), time.Minute),
+				condSince(cond("Registered", "Unknown", "NodeNotFound", "Node not registered with cluster"), time.Minute),
+				condSince(cond("Initialized", "Unknown", "AwaitingReconciliation", "object is awaiting reconciliation"), time.Minute),
 			}})},
 			wantResults: 0,
 		},
