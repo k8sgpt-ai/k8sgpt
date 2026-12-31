@@ -44,7 +44,7 @@ func (s *GCSCache) Configure(cacheInfo CacheProvider) error {
 	}
 
 	_, err = storageClient.Bucket(s.bucketName).Attrs(s.ctx)
-	if err == storage.ErrBucketNotExist {
+	if errors.Is(err, storage.ErrBucketNotExist) {
 		err = storageClient.Bucket(s.bucketName).Create(s.ctx, s.projectId, &storage.BucketAttrs{
 			Location: s.region,
 		})
