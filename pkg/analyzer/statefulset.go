@@ -15,6 +15,8 @@ package analyzer
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
@@ -105,6 +107,7 @@ func (StatefulSetAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			if sts.Spec.Ordinals != nil {
 				startOrdinal = sts.Spec.Ordinals.Start
 			}
+			var found []string
 			for i := startOrdinal; i < startOrdinal+*(sts.Spec.Replicas); i++ {
 				podName := sts.Name + "-" + fmt.Sprint(i)
 				pod, err := a.Client.GetClient().CoreV1().Pods(sts.Namespace).Get(a.Context, podName, metav1.GetOptions{})
@@ -119,6 +122,13 @@ func (StatefulSetAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 						if err != nil || evt == nil || evt.Type == "Normal" {
 							break
 						}
+						// The message names the pod it is about. If that pod exists by now, the
+						// failure is over, even when it shares its second with the creation.
+						if evt.Reason == "FailedCreate" && slices.ContainsFunc(found, func(name string) bool {
+							return strings.Contains(evt.Message, "Pod "+name+" in StatefulSet")
+						}) {
+							break
+						}
 						failures = append(failures, common.Failure{
 							Text:      evt.Message,
 							Sensitive: []common.Sensitive{},
@@ -126,6 +136,7 @@ func (StatefulSetAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					}
 					break
 				}
+				found = append(found, podName)
 				if pod.Status.Phase != "Running" {
 					failures = append(failures, common.Failure{
 						Text: fmt.Sprintf("Statefulset pod %s in the namespace %s is not in running state.", pod.Name, pod.Namespace),

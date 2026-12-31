@@ -15,6 +15,7 @@ package analyzer
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"testing"
 
@@ -24,6 +25,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -467,4 +469,78 @@ func TestJobAnalyzerConditionMessageWhenEventsExpired(t *testing.T) {
 	require.Equal(t, "default/expired-events-job", results[0].Name)
 	require.Len(t, results[0].Error, 1)
 	require.Equal(t, "Job has reached the specified backoff limit", results[0].Error[0].Text)
+}
+
+func TestJobAnalyzerPodsCannotBeCreated(t *testing.T) {
+	event := func(eventType, reason, message string, second int64) *corev1.Event {
+		return &corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: fmt.Sprintf("evt-%d", second), Namespace: "default"},
+			InvolvedObject: corev1.ObjectReference{Kind: "Job", Namespace: "default", Name: "backup", UID: "job-uid"},
+			Type:           eventType,
+			Reason:         reason,
+			Message:        message,
+			LastTimestamp:  metav1.Unix(second, 0),
+		}
+	}
+	rejected := func(pod string, second int64) *corev1.Event {
+		return event(corev1.EventTypeWarning, "FailedCreate", fmt.Sprintf(`Error creating: pods "%s" is forbidden: violates PodSecurity "restricted:latest"`, pod), second)
+	}
+	created := event(corev1.EventTypeNormal, "SuccessfulCreate", "Created pod: backup-aaaaa", 30)
+	const want = `Job backup cannot create its pods: Error creating: pods is forbidden: violates PodSecurity "restricted:latest"`
+
+	tests := []struct {
+		name   string
+		status batchv1.JobStatus
+		events []runtime.Object
+		want   string // text of the single failure; empty means no result
+	}{
+		{
+			name:   "pods are rejected",
+			events: []runtime.Object{rejected("backup-x7k2p", 1), rejected("backup-9d4fh", 20)},
+			want:   want,
+		},
+		{
+			name:   "event of many attempts",
+			events: []runtime.Object{event(corev1.EventTypeWarning, "FailedCreate", `(combined from similar events): Error creating: pods "backup-qw3rt" is forbidden: violates PodSecurity "restricted:latest"`, 900)},
+			want:   want,
+		},
+		{
+			name:   "a pod is running",
+			status: batchv1.JobStatus{Active: 1},
+			events: []runtime.Object{rejected("backup-x7k2p", 1)},
+		},
+		{
+			name:   "a pod was created since",
+			events: []runtime.Object{rejected("backup-x7k2p", 1), created},
+		},
+		{
+			name:   "Job is complete",
+			status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
+			events: []runtime.Object{rejected("backup-x7k2p", 1)},
+		},
+		{
+			name: "no events",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: "backup", Namespace: "default", UID: "job-uid"},
+				Status:     tt.status,
+			}
+			results, err := JobAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(append(tt.events, job)...)},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			require.NoError(t, err)
+			if tt.want == "" {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			require.Len(t, results[0].Error, 1)
+			require.Equal(t, tt.want, results[0].Error[0].Text)
+		})
+	}
 }
