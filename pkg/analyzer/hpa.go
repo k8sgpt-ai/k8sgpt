@@ -34,6 +34,10 @@ import (
 // value is mirrored here.
 const scalingLimitedTooFewReplicas = "TooFewReplicas"
 
+// scalingActiveScalingDisabled is the reason the HPA controller sets on the
+// ScalingActive condition when the scale target was set to zero replicas.
+const scalingActiveScalingDisabled = "ScalingDisabled"
+
 type HpaAnalyzer struct{}
 
 func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
@@ -89,7 +93,11 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				// default since Kubernetes 1.37, it is set on every rescale and
 				// False is the normal state, so neither value is a fault.
 			default:
-				if condition.Status == corev1.ConditionFalse {
+				// Setting the target to zero replicas is the documented way to
+				// pause an HPA, and KEDA scales idle workloads to zero.
+				scalingDisabled := condition.Type == autoscalingv2.ScalingActive &&
+					condition.Reason == scalingActiveScalingDisabled
+				if condition.Status == corev1.ConditionFalse && !scalingDisabled {
 					failures = append(failures, common.Failure{
 						Text:      condition.Message,
 						Sensitive: []common.Sensitive{},
