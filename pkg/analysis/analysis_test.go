@@ -1002,6 +1002,63 @@ func TestRunCustomAnalysisPopulatedResultIsRecorded(t *testing.T) {
 	require.Len(t, a.Results[0].Error, 1)
 }
 
+func TestRunCustomAnalysisFiltersByAnalyzerName(t *testing.T) {
+	firstHost, firstPort := serveFakeAnalyzer(t, &schemav1.RunResponse{
+		Result: &schemav1.Result{Name: "first", Error: []*schemav1.ErrorDetail{{Text: "first finding"}}},
+	})
+	secondHost, secondPort := serveFakeAnalyzer(t, &schemav1.RunResponse{
+		Result: &schemav1.Result{Name: "second", Error: []*schemav1.ErrorDetail{{Text: "second finding"}}},
+	})
+	viper.Set("custom_analyzers", []map[string]interface{}{
+		{"name": "first", "connection": map[string]interface{}{"url": firstHost, "port": firstPort}},
+		{"name": "second", "connection": map[string]interface{}{"url": secondHost, "port": secondPort}},
+	})
+	t.Cleanup(func() { viper.Set("custom_analyzers", []interface{}{}) })
+
+	a := &Analysis{MaxConcurrency: 1, Filters: []string{"second"}}
+	matched := a.RunCustomAnalysis()
+
+	require.Equal(t, []string{"second"}, matched)
+	require.Empty(t, a.Errors)
+	require.Len(t, a.Results, 1)
+	require.Equal(t, "second", a.Results[0].Name)
+}
+
+func TestCoreFiltersAfterCustomAllCustomSkipsCore(t *testing.T) {
+	filters := []string{"second"}
+	matched := []string{"second"}
+
+	require.Empty(t, CoreFiltersAfterCustom(filters, matched))
+}
+
+func TestCoreFiltersAfterCustomKeepsCoreFilters(t *testing.T) {
+	filters := []string{"Pod", "second"}
+	matched := []string{"second"}
+
+	require.Equal(t, []string{"Pod"}, CoreFiltersAfterCustom(filters, matched))
+}
+
+func TestRunCustomAnalysisCoreOnlyFilterStillRunsAllCustomAnalyzers(t *testing.T) {
+	firstHost, firstPort := serveFakeAnalyzer(t, &schemav1.RunResponse{
+		Result: &schemav1.Result{Name: "first", Error: []*schemav1.ErrorDetail{{Text: "first finding"}}},
+	})
+	secondHost, secondPort := serveFakeAnalyzer(t, &schemav1.RunResponse{
+		Result: &schemav1.Result{Name: "second", Error: []*schemav1.ErrorDetail{{Text: "second finding"}}},
+	})
+	viper.Set("custom_analyzers", []map[string]interface{}{
+		{"name": "first", "connection": map[string]interface{}{"url": firstHost, "port": firstPort}},
+		{"name": "second", "connection": map[string]interface{}{"url": secondHost, "port": secondPort}},
+	})
+	t.Cleanup(func() { viper.Set("custom_analyzers", []interface{}{}) })
+
+	a := &Analysis{MaxConcurrency: 1, Filters: []string{"Pod"}}
+	matched := a.RunCustomAnalysis()
+
+	require.Empty(t, matched)
+	require.Empty(t, a.Errors)
+	require.Len(t, a.Results, 2)
+}
+
 func TestNewAnalysis_CustomHeaders(t *testing.T) {
 	patches := gomonkey.ApplyFunc(kubernetes.NewClient, func(kubecontext, kubeconfig string) (*kubernetes.Client, error) {
 		return &kubernetes.Client{
