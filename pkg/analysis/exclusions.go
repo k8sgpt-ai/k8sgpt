@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,10 +30,13 @@ import (
 // stale; expires is the escape hatch for findings that are eventually fixed
 // upstream (issue #372).
 type Exclusion struct {
-	Reason  string `mapstructure:"reason"`
-	Hash    string `mapstructure:"hash"`
-	Expires string `mapstructure:"expires"`
+	Reason string `mapstructure:"reason"`
+	Hash   string `mapstructure:"hash"`
+	// Expires is a string, or a time.Time if the date has no quotes in YAML.
+	Expires any `mapstructure:"expires"`
 }
+
+var hashFormat = regexp.MustCompile("^[0-9a-fA-F]{12}$")
 
 // FindingHash derives the exclusion hash of a finding: first 12 hex chars of
 // SHA-256 over Kind, the result's namespace/name key, and the whitespace-
@@ -62,10 +66,14 @@ func (a *Analysis) loadExclusions() []Exclusion {
 			a.Errors = append(a.Errors, "[exclusions] an entry without a reason was ignored (a reason is required for every exclusion)")
 			continue
 		}
-		if ex.Expires != "" {
-			expiry, err := parseExpiry(ex.Expires)
+		if !hashFormat.MatchString(ex.Hash) {
+			a.Errors = append(a.Errors, fmt.Sprintf("[exclusions] an entry with the invalid hash %q was ignored (use the 12 characters that analyze prints, in quotes)", ex.Hash))
+			continue
+		}
+		if expires := expiresText(ex.Expires); expires != "" {
+			expiry, err := parseExpiry(expires)
 			if err != nil {
-				a.Errors = append(a.Errors, fmt.Sprintf("[exclusions] invalid expires %q: %s", ex.Expires, err))
+				a.Errors = append(a.Errors, fmt.Sprintf("[exclusions] invalid expires %q: %s", expires, err))
 				continue
 			}
 			if !now.Before(expiry) {
@@ -75,6 +83,22 @@ func (a *Analysis) loadExclusions() []Exclusion {
 		live = append(live, ex)
 	}
 	return live
+}
+
+// expiresText returns an expires value as a string. YAML reads a date without
+// quotes as midnight UTC of that day.
+func expiresText(value any) string {
+	if value == nil {
+		return ""
+	}
+	date, ok := value.(time.Time)
+	if !ok {
+		return fmt.Sprint(value)
+	}
+	if date.Equal(date.Truncate(24 * time.Hour)) {
+		return date.Format(time.DateOnly)
+	}
+	return date.Format(time.RFC3339)
 }
 
 // parseExpiry accepts both the documented date-only form ("2026-12-31") and a

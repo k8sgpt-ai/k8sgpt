@@ -15,6 +15,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,4 +275,43 @@ func TestOutputDoesNotMutateAnalysisResults(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Empty(t, a.Results[0].Error[0].Hash, "rendering must not mutate the analysis")
+}
+
+// YAML reads a date without quotes as a timestamp and a hash such as
+// 340208382e49 as a number.
+func TestApplyExclusionsWithoutQuotes(t *testing.T) {
+	const text = "Service has no endpoints, expected label app=none"
+	tests := map[string]struct {
+		entry    string
+		excluded int
+		wantErr  string
+	}{
+		"date":           {entry: "{reason: known, hash: 47d9e716c891, expires: 2999-12-31}", excluded: 1},
+		"expired date":   {entry: "{reason: known, hash: 47d9e716c891, expires: 2000-12-31}"},
+		"timestamp":      {entry: "{reason: known, hash: 47d9e716c891, expires: 2999-12-31T10:00:00Z}", excluded: 1},
+		"hash as number": {entry: "{reason: known, hash: 340208382e49}", wantErr: "invalid hash"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			config := viper.New()
+			config.SetConfigType("yaml")
+			require.NoError(t, config.ReadConfig(strings.NewReader("exclusions: ["+tt.entry+"]")))
+			viper.Set("exclusions", config.Get("exclusions"))
+			t.Cleanup(func() { viper.Set("exclusions", []interface{}{}) })
+
+			a := &Analysis{Results: []common.Result{
+				finding("Service", "shop/web", text),     // 47d9e716c891
+				finding("Service", "shop/svc-597", text), // 340208382e49
+			}}
+			a.ApplyExclusions()
+
+			require.Equal(t, tt.excluded, a.Excluded)
+			if tt.wantErr == "" {
+				require.Empty(t, a.Errors)
+				return
+			}
+			require.Len(t, a.Errors, 1)
+			require.Contains(t, a.Errors[0], tt.wantErr)
+		})
+	}
 }
