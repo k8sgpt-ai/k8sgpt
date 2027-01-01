@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 
@@ -33,31 +32,8 @@ type AmazonBedRockClient struct {
 	models      []bedrock_support.BedrockModel
 }
 
-// AmazonCompletion BedRock support region list US East (N. Virginia),US West (Oregon),Asia Pacific (Singapore),Asia Pacific (Tokyo),Europe (Frankfurt)
-// https://docs.aws.amazon.com/bedrock/latest/userguide/what-is-bedrock.html#bedrock-regions
-const BEDROCK_DEFAULT_REGION = "us-east-1" // default use us-east-1 region
-
-const (
-	US_East_1      = "us-east-1"
-	US_West_2      = "us-west-2"
-	AP_Southeast_1 = "ap-southeast-1"
-	AP_Northeast_1 = "ap-northeast-1"
-	EU_Central_1   = "eu-central-1"
-	AP_South_1     = "ap-south-1"
-	US_Gov_West_1  = "us-gov-west-1"
-	US_Gov_East_1  = "us-gov-east-1"
-)
-
-var BEDROCKER_SUPPORTED_REGION = []string{
-	US_East_1,
-	US_West_2,
-	AP_Southeast_1,
-	AP_Northeast_1,
-	EU_Central_1,
-	AP_South_1,
-	US_Gov_West_1,
-	US_Gov_East_1,
-}
+// BEDROCK_DEFAULT_REGION is used when no region is set.
+const BEDROCK_DEFAULT_REGION = "us-east-1"
 
 var defaultModels = []bedrock_support.BedrockModel{
 
@@ -626,20 +602,13 @@ func NewAmazonBedRockClient(models []bedrock_support.BedrockModel) *AmazonBedRoc
 	}
 }
 
-// GetModelOrDefault check config region
+// GetRegionOrDefault returns the region to send requests to: AWS_DEFAULT_REGION,
+// then the configured region, then BEDROCK_DEFAULT_REGION.
 func GetRegionOrDefault(region string) string {
-	if os.Getenv("AWS_DEFAULT_REGION") != "" {
-		region = os.Getenv("AWS_DEFAULT_REGION")
+	if region = getRegion(region); region == "" {
+		return BEDROCK_DEFAULT_REGION
 	}
-	// Check if the provided model is in the list
-	for _, m := range BEDROCKER_SUPPORTED_REGION {
-		if m == region {
-			return region // Return the provided model
-		}
-	}
-
-	// Return the default model if the provided model is not in the list
-	return BEDROCK_DEFAULT_REGION
+	return region
 }
 
 func validateModelArn(model string) bool {
@@ -676,21 +645,15 @@ func (a *AmazonBedRockClient) getModelFromString(model string) (*bedrock_support
 		supportedModels[i] = m.Name
 	}
 
-	supportedRegions := BEDROCKER_SUPPORTED_REGION
-
-	// Pretty-print supported models and regions
+	// Pretty-print supported models
 	modelList := ""
 	for _, m := range supportedModels {
 		modelList += "  - " + m + "\n"
 	}
-	regionList := ""
-	for _, r := range supportedRegions {
-		regionList += "  - " + r + "\n"
-	}
 
 	return nil, fmt.Errorf(
-		"model '%s' not found in supported models.\n\nSupported models:\n%sSupported regions:\n%s",
-		model, modelList, regionList,
+		"model '%s' not found in supported models.\n\nSupported models:\n%s",
+		model, modelList,
 	)
 }
 
