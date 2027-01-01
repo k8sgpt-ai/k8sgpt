@@ -12,13 +12,17 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type ScaledObjectAnalyzer struct{}
 
 func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
-	kClient, _ := v1alpha1.NewForConfig(a.Client.GetConfig())
+	kClient, err := v1alpha1.NewForConfig(a.Client.GetConfig())
+	if err != nil {
+		return nil, err
+	}
 	kind := "ScaledObject"
 
 	apiDoc := kubernetes.K8sApiReference{
@@ -50,26 +54,31 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 		}
 
 		var podInfo PodInfo
+		var targetErr error
 		supportedKind := true
 
 		switch strings.ToLower(scaleTargetRef.Kind) {
 		case "deployment":
 			deployment, err := a.Client.GetClient().AppsV1().Deployments(so.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
+			targetErr = err
 			if err == nil {
 				podInfo = DeploymentInfo{deployment}
 			}
 		case "replicationcontroller":
 			rc, err := a.Client.GetClient().CoreV1().ReplicationControllers(so.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
+			targetErr = err
 			if err == nil {
 				podInfo = ReplicationControllerInfo{rc}
 			}
 		case "replicaset":
 			rs, err := a.Client.GetClient().AppsV1().ReplicaSets(so.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
+			targetErr = err
 			if err == nil {
 				podInfo = ReplicaSetInfo{rs}
 			}
 		case "statefulset":
 			ss, err := a.Client.GetClient().AppsV1().StatefulSets(so.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
+			targetErr = err
 			if err == nil {
 				podInfo = StatefulSetInfo{ss}
 			}
@@ -81,7 +90,9 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 		}
 
 		if podInfo == nil {
-			if supportedKind {
+			// Only NotFound confirms that the target is missing. Other lookup
+			// errors leave it unverified; independent findings still apply.
+			if supportedKind && apierrors.IsNotFound(targetErr) {
 				doc := apiDoc.GetApiDocV2("spec.scaleTargetRef")
 
 				failures = append(failures, common.Failure{

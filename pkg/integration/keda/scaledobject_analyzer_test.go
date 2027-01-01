@@ -26,10 +26,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // newScaledObjectServer returns an httptest server that serves the given
@@ -247,4 +250,39 @@ func TestScaledObjectAnalyzerReportsWarningEvent(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, results, 1)
 	assert.Equal(t, "ScaledObject doesn't have correct scaleTargetRef specification", results[0].Error[0].Text)
+}
+
+func TestScaledObjectAnalyzerSkipsNonNotFoundTargetLookupError(t *testing.T) {
+	minReplicas := int32(5)
+	maxReplicas := int32(2)
+	so := cpuScaledObject("example", "default")
+	so.Spec.MinReplicaCount = &minReplicas
+	so.Spec.MaxReplicaCount = &maxReplicas
+
+	srv := newScaledObjectServer(t, []kedaSchema.ScaledObject{so})
+	defer srv.Close()
+
+	clientset := fake.NewSimpleClientset()
+	clientset.PrependReactor("get", "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		getAction := action.(k8stesting.GetAction)
+		return true, nil, apierrors.NewForbidden(
+			action.GetResource().GroupResource(),
+			getAction.GetName(),
+			assert.AnError,
+		)
+	})
+
+	results, err := (&ScaledObjectAnalyzer{}).Analyze(common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: clientset,
+			Config: &rest.Config{Host: srv.URL},
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	})
+	assert.NoError(t, err)
+	if !assert.Len(t, results, 1) || !assert.Len(t, results[0].Error, 1) {
+		return
+	}
+	assert.Equal(t, "ScaledObject default/example has minReplicaCount 5 greater than maxReplicaCount 2.", results[0].Error[0].Text)
 }
