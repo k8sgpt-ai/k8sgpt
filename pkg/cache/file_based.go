@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,6 +31,10 @@ func (*FileBasedCache) List() ([]CacheObjectDetails, error) {
 	}
 
 	files, err := os.ReadDir(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// The directory is created on the first store, so there is nothing to list yet.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
