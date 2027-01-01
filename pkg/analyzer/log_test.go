@@ -411,3 +411,43 @@ func BenchmarkLogAnalyzer(b *testing.B) {
 		}
 	}
 }
+
+func TestLogAnalyzerSidecarContainers(t *testing.T) {
+	oldPattern := errorPattern
+	errorPattern = regexp.MustCompile(`(fake logs)`)
+	t.Cleanup(func() {
+		errorPattern = oldPattern
+	})
+
+	always := v1.ContainerRestartPolicyAlways
+	config := common.Analyzer{
+		Client: &kubernetes.Client{
+			Client: fake.NewSimpleClientset(&v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+				Spec: v1.PodSpec{
+					InitContainers: []v1.Container{
+						{Name: "setup"},
+						{Name: "proxy", RestartPolicy: &always},
+					},
+					Containers: []v1.Container{{Name: "app"}},
+				},
+				Status: v1.PodStatus{
+					InitContainerStatuses: []v1.ContainerStatus{{Name: "proxy", RestartCount: 2}},
+				},
+			}),
+		},
+		Context:   context.Background(),
+		Namespace: "default",
+	}
+
+	results, err := LogAnalyzer{}.Analyze(config)
+	require.NoError(t, err)
+
+	failures := map[string]int{}
+	for _, result := range results {
+		failures[result.Name] = len(result.Error)
+	}
+	// The sidecar restarted, so its previous logs are read too. The plain init
+	// container is left out.
+	require.Equal(t, map[string]int{"default/web/app": 1, "default/web/proxy": 2}, failures)
+}

@@ -74,6 +74,10 @@ var updateCmd = &cobra.Command{
 		for i, provider := range configAI.Providers {
 			if backend == provider.Name {
 				foundBackend = true
+				// Without --temperature the flag holds its default, not the saved value.
+				if !cmd.Flags().Changed("temperature") {
+					temperature = provider.Temperature
+				}
 				applyAIProviderUpdates(&configAI.Providers[i], backend)
 				color.Green("%s updated in the AI backend provider list", backend)
 			}

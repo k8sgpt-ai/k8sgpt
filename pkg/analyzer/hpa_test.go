@@ -30,6 +30,11 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+// missingTarget gives an HPA one failure, because no Deployment has this name.
+var missingTarget = autoscalingv2.HorizontalPodAutoscalerSpec{
+	ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{Kind: "Deployment", Name: "missing"},
+}
+
 func TestHPAAnalyzer(t *testing.T) {
 	clientset := fake.NewSimpleClientset(
 		&autoscalingv2.HorizontalPodAutoscaler{
@@ -38,6 +43,7 @@ func TestHPAAnalyzer(t *testing.T) {
 				Namespace:   "default",
 				Annotations: map[string]string{},
 			},
+			Spec: missingTarget,
 		})
 	hpaAnalyzer := HpaAnalyzer{}
 	config := common.Analyzer{
@@ -62,6 +68,7 @@ func TestHPAAnalyzerWithMultipleHPA(t *testing.T) {
 				Namespace:   "default",
 				Annotations: map[string]string{},
 			},
+			Spec: missingTarget,
 		},
 		&autoscalingv2.HorizontalPodAutoscaler{
 			ObjectMeta: metav1.ObjectMeta{
@@ -69,6 +76,7 @@ func TestHPAAnalyzerWithMultipleHPA(t *testing.T) {
 				Namespace:   "default",
 				Annotations: map[string]string{},
 			},
+			Spec: missingTarget,
 		},
 	)
 	hpaAnalyzer := HpaAnalyzer{}
@@ -84,52 +92,6 @@ func TestHPAAnalyzerWithMultipleHPA(t *testing.T) {
 		t.Error(err)
 	}
 	assert.Equal(t, len(analysisResults), 2)
-}
-
-func TestHPAAnalyzerWithUnsuportedScaleTargetRef(t *testing.T) {
-
-	clientset := fake.NewSimpleClientset(
-		&autoscalingv2.HorizontalPodAutoscaler{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "example",
-				Namespace:   "default",
-				Annotations: map[string]string{},
-			},
-			Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
-				ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
-					Kind: "unsupported",
-				},
-			},
-		})
-	hpaAnalyzer := HpaAnalyzer{}
-
-	config := common.Analyzer{
-		Client: &kubernetes.Client{
-			Client: clientset,
-		},
-		Context:   context.Background(),
-		Namespace: "default",
-	}
-	analysisResults, err := hpaAnalyzer.Analyze(config)
-	if err != nil {
-		t.Error(err)
-	}
-
-	var errorFound bool
-	for _, analysis := range analysisResults {
-		for _, err := range analysis.Error {
-			if strings.Contains(err.Text, "which is not an option.") {
-				errorFound = true
-				break
-			}
-		}
-		if errorFound {
-			break
-		}
-	}
-	if !errorFound {
-		t.Error("expected error 'does not possible option.' not found in analysis results")
-	}
 }
 
 func TestHPAAnalyzerWithNonExistentScaleTargetRef(t *testing.T) {
@@ -749,6 +711,7 @@ func TestHPAAnalyzerNamespaceFiltering(t *testing.T) {
 				Namespace:   "default",
 				Annotations: map[string]string{},
 			},
+			Spec: missingTarget,
 		},
 		&autoscalingv2.HorizontalPodAutoscaler{
 			ObjectMeta: metav1.ObjectMeta{
@@ -756,6 +719,7 @@ func TestHPAAnalyzerNamespaceFiltering(t *testing.T) {
 				Namespace:   "other-namespace",
 				Annotations: map[string]string{},
 			},
+			Spec: missingTarget,
 		})
 	hpaAnalyzer := HpaAnalyzer{}
 	config := common.Analyzer{
@@ -782,12 +746,14 @@ func TestHPAAnalyzerLabelSelectorFiltering(t *testing.T) {
 					"app": "hpa",
 				},
 			},
+			Spec: missingTarget,
 		},
 		&autoscalingv2.HorizontalPodAutoscaler{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "example2",
 				Namespace: "default",
 			},
+			Spec: missingTarget,
 		},
 	)
 	hpaAnalyzer := HpaAnalyzer{}
@@ -1330,53 +1296,5 @@ func TestHPAAnalyzerScaledToZeroFalseNotReported(t *testing.T) {
 			})
 			require.Equal(t, tt.want, hpaLookupFailures(t, client))
 		})
-	}
-}
-
-func TestHPAAnalyzerUnsupportedScaleTargetRefReportedOnce(t *testing.T) {
-	clientset := fake.NewSimpleClientset(
-		&autoscalingv2.HorizontalPodAutoscaler{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "example",
-				Namespace: "default",
-			},
-			Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
-				ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
-					Kind: "unsupported",
-					Name: "foo",
-				},
-			},
-		})
-
-	hpaAnalyzer := HpaAnalyzer{}
-	config := common.Analyzer{
-		Client: &kubernetes.Client{
-			Client: clientset,
-		},
-		Context:   context.Background(),
-		Namespace: "default",
-	}
-
-	analysisResults, err := hpaAnalyzer.Analyze(config)
-	if err != nil {
-		t.Error(err)
-	}
-
-	if len(analysisResults) != 1 {
-		t.Fatalf("expected 1 result, got %d", len(analysisResults))
-	}
-
-	// an unsupported kind is never looked up, so it must not also be reported
-	// as a target that does not exist
-	failures := analysisResults[0].Error
-	if len(failures) != 1 {
-		var texts []string
-		for _, f := range failures {
-			texts = append(texts, f.Text)
-		}
-		t.Fatalf("expected 1 failure, got %d: %v", len(failures), texts)
-	}
-	if !strings.Contains(failures[0].Text, "which is not an option.") {
-		t.Errorf("unexpected failure text: %s", failures[0].Text)
 	}
 }

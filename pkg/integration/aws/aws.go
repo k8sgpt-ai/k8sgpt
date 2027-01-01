@@ -6,7 +6,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
-	"github.com/spf13/viper"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 )
 
 type AWS struct {
@@ -72,7 +72,7 @@ func (a *AWS) OwnsAnalyzer(s string) bool {
 }
 
 func (a *AWS) isFilterActive() bool {
-	activeFilters := viper.GetStringSlice("active_filters")
+	activeFilters := settings.GetStringSlice("active_filters")
 
 	for _, filter := range a.GetAnalyzerName() {
 		for _, af := range activeFilters {
