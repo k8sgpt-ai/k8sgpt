@@ -38,6 +38,7 @@ func (PvcAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 	}
 
 	var preAnalysis = map[string]common.PreAnalysis{}
+	consumers := newWaitingConsumers(a)
 
 	for _, pvc := range list.Items {
 		var failures []common.Failure
@@ -64,6 +65,25 @@ func (PvcAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					Text:      evt.Message,
 					Sensitive: []common.Sensitive{},
 				})
+			}
+			// The event says the claim waits for its first pod, which is wrong
+			// once a pod with a node waits for it, so say that instead.
+			if evt.Reason == "WaitForFirstConsumer" {
+				if pod := consumers.podFor(pvc); pod != nil {
+					failures = append(failures, common.Failure{
+						Text: fmt.Sprintf("PersistentVolumeClaim %s is still Pending although pod %s, already assigned to a node, mounts it: a claim with volumeBindingMode WaitForFirstConsumer is only provisioned for a pod that the scheduler places", pvc.Name, pod.Name),
+						Sensitive: []common.Sensitive{
+							{
+								Unmasked: pvc.Name,
+								Masked:   util.MaskString(pvc.Name),
+							},
+							{
+								Unmasked: pod.Name,
+								Masked:   util.MaskString(pod.Name),
+							},
+						},
+					})
+				}
 			}
 		}
 
