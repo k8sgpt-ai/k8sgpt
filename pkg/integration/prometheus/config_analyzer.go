@@ -79,7 +79,7 @@ func (c *ConfigAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		}
 
 		// Check for empty scrape config.
-		if len(config.ScrapeConfigs) == 0 {
+		if len(config.ScrapeConfigs) == 0 && len(config.ScrapeConfigFiles) == 0 {
 			failures = append(failures, common.Failure{
 				Text: "no scrape configurations. Prometheus will not scrape any metrics.",
 			})

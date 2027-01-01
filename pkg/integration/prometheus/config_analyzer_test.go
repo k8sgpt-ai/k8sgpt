@@ -136,3 +136,42 @@ func TestPrometheusAnalyzersGzipInvalidConfig(t *testing.T) {
 		require.Empty(t, results)
 	})
 }
+
+// A configuration may take all of its scrape jobs from scrape_config_files.
+func TestConfigAnalyzerScrapeConfigFiles(t *testing.T) {
+	const namespace = "monitoring"
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "prometheus-0",
+			Namespace: namespace,
+			Labels:    map[string]string{"app": "prometheus"},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:         prometheusContainerName,
+				Args:         []string{prometheusConfigFlag + "/etc/prometheus/prometheus.yml"},
+				VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/etc/prometheus"}},
+			}},
+			Volumes: []corev1.Volume{{
+				Name: "config",
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prometheus-config"},
+					},
+				},
+			}},
+		},
+	}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "prometheus-config", Namespace: namespace},
+		Data:       map[string]string{"prometheus.yml": "scrape_config_files:\n- /etc/prometheus/jobs/*.yml\n"},
+	}
+
+	results, err := (&ConfigAnalyzer{}).Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(pod, cm)},
+		Context:   context.Background(),
+		Namespace: namespace,
+	})
+	require.NoError(t, err)
+	require.Empty(t, results)
+}

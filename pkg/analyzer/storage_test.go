@@ -25,8 +25,10 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestStorageAnalyzer(t *testing.T) {
@@ -371,13 +373,83 @@ func TestStorageAnalyzerLabelSelector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	// sc-selected is one of two defaults, although the selector leaves out the
+	// other one.
+	want := map[string]bool{"sc-selected": true, "pv-selected": true}
 	for _, r := range results {
-		if r.Name != "pv-selected" {
+		if !want[r.Name] {
 			t.Errorf("result %s/%s should have been filtered out by the label selector", r.Kind, r.Name)
 		}
 	}
-	if len(results) != 1 {
-		t.Errorf("expected 1 result (pv-selected), got %d", len(results))
+	if len(results) != len(want) {
+		t.Errorf("expected 2 results (sc-selected, pv-selected), got %d", len(results))
+	}
+}
+
+// Whether a default StorageClass is one of several depends on the classes that
+// --resource leaves out.
+func TestStorageAnalyzerMultipleDefaultsWithResourceName(t *testing.T) {
+	storageClass := func(name, isDefault string) storagev1.StorageClass {
+		return storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{
+			Name:        name,
+			Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": isDefault},
+		}}
+	}
+
+	tests := []struct {
+		name         string
+		classes      []storagev1.StorageClass
+		resourceName string
+		want         []string
+	}{
+		{
+			name:         "one of two defaults",
+			classes:      []storagev1.StorageClass{storageClass("fast", "true"), storageClass("slow", "true")},
+			resourceName: "fast",
+			want:         []string{"fast: Multiple default StorageClasses found (2), which can cause confusion"},
+		},
+		{
+			name:         "the only default",
+			classes:      []storagev1.StorageClass{storageClass("fast", "true"), storageClass("slow", "false")},
+			resourceName: "fast",
+		},
+		{
+			name:         "not a default itself",
+			classes:      []storagev1.StorageClass{storageClass("fast", "true"), storageClass("slow", "true"), storageClass("cold", "false")},
+			resourceName: "cold",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clientSet := fake.NewSimpleClientset()
+			// The fake client ignores field selectors, so apply metadata.name here.
+			clientSet.PrependReactor("list", "storageclasses", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				selector := action.(k8stesting.ListAction).GetListRestrictions().Fields
+				list := &storagev1.StorageClassList{}
+				for _, sc := range tt.classes {
+					if selector.Matches(fields.Set{"metadata.name": sc.Name}) {
+						list.Items = append(list.Items, sc)
+					}
+				}
+				return true, list, nil
+			})
+
+			results, err := StorageAnalyzer{}.Analyze(common.Analyzer{
+				Client:       &kubernetes.Client{Client: clientSet},
+				Context:      context.Background(),
+				ResourceName: tt.resourceName,
+			})
+			require.NoError(t, err)
+
+			var got []string
+			for _, r := range results {
+				for _, f := range r.Error {
+					got = append(got, r.Name+": "+f.Text)
+				}
+			}
+			require.Equal(t, tt.want, got)
+		})
 	}
 }
 

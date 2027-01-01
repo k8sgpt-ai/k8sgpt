@@ -3,7 +3,7 @@ package cache
 import (
 	"fmt"
 
-	"github.com/spf13/viper"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -41,7 +41,7 @@ func New(cacheType string) ICache {
 
 func ParseCacheConfiguration() (CacheProvider, error) {
 	var cacheInfo CacheProvider
-	err := viper.UnmarshalKey("cache", &cacheInfo)
+	err := settings.UnmarshalKey("cache", &cacheInfo)
 	if err != nil {
 		return cacheInfo, err
 	}
@@ -108,25 +108,17 @@ func GetCacheConfiguration() (ICache, error) {
 
 func AddRemoteCache(cacheInfo CacheProvider) error {
 
-	viper.Set("cache", cacheInfo)
-
-	err := viper.WriteConfig()
-	if err != nil {
-		return err
-	}
-	return nil
+	return settings.Set("cache", cacheInfo)
 }
 
 func RemoveRemoteCache() error {
 	var cacheInfo CacheProvider
-	err := viper.UnmarshalKey("cache", &cacheInfo)
+	err := settings.UnmarshalKey("cache", &cacheInfo)
 	if err != nil {
 		return status.Error(codes.Internal, "cache unmarshal")
 	}
 
-	cacheInfo = CacheProvider{}
-	viper.Set("cache", cacheInfo)
-	err = viper.WriteConfig()
+	err = settings.Set("cache", CacheProvider{})
 	if err != nil {
 		return status.Error(codes.Internal, "unable to write config")
 	}
