@@ -74,11 +74,10 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 				podInfo = StatefulSetInfo{ss}
 			}
 		default:
+			// KEDA scales everything with a /scale subresource, for example an
+			// Argo Rollout. Such a target is not looked up here. When something
+			// is wrong with it, KEDA sets Ready=False, which is reported below.
 			supportedKind = false
-			failures = append(failures, common.Failure{
-				Text:      fmt.Sprintf("ScaledObject uses %s as ScaleTargetRef which is not an option.", scaleTargetRef.Kind),
-				Sensitive: []common.Sensitive{},
-			})
 		}
 
 		if podInfo == nil {
@@ -145,7 +144,8 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 			}
 		}
 
-		failures = append(failures, scaledObjectStatusFailures(so, podInfo != nil, apiDoc)...)
+		targetMissing := supportedKind && podInfo == nil
+		failures = append(failures, scaledObjectStatusFailures(so, targetMissing, apiDoc)...)
 		if podInfo != nil {
 			failures = append(failures, hpaConflictFailures(so, hpas)...)
 		}
@@ -177,10 +177,10 @@ func (s *ScaledObjectAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 
 // scaledObjectStatusFailures reports problems that KEDA records on the
 // ScaledObject itself, so they are found even after the related Events have
-// expired. targetResolved is false when the scale target is missing or of an
-// unsupported kind; that is already reported with a more specific message, so
-// the Ready=False condition KEDA sets for it is not reported again.
-func scaledObjectStatusFailures(so kedaSchema.ScaledObject, targetResolved bool, apiDoc kubernetes.K8sApiReference) []common.Failure {
+// expired. targetMissing is true when the lookup of the scale target failed;
+// that is already reported with a more specific message, so the Ready=False
+// condition KEDA sets for it is not reported again.
+func scaledObjectStatusFailures(so kedaSchema.ScaledObject, targetMissing bool, apiDoc kubernetes.K8sApiReference) []common.Failure {
 	var failures []common.Failure
 
 	sensitive := []common.Sensitive{
@@ -202,7 +202,7 @@ func scaledObjectStatusFailures(so kedaSchema.ScaledObject, targetResolved bool,
 		})
 	}
 
-	if ready := so.Status.Conditions.GetReadyCondition(); targetResolved && ready.IsFalse() {
+	if ready := so.Status.Conditions.GetReadyCondition(); !targetMissing && ready.IsFalse() {
 		failures = append(failures, common.Failure{
 			Text:      fmt.Sprintf("ScaledObject %s/%s is not ready (%s): %s", so.Namespace, so.Name, ready.Reason, ready.Message),
 			Sensitive: sensitive,

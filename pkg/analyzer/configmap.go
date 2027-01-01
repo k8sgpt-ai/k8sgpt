@@ -51,13 +51,16 @@ func (ConfigMapAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 
 	// Analyze ConfigMap usage in Pods
 	for _, pod := range pods.Items {
-		markUsed := func(cmName string) {
-			if cmName == "" {
+		markUsedIn := func(namespace, cmName string) {
+			if namespace == "" || cmName == "" {
 				return
 			}
-			key := fmt.Sprintf("%s/%s", pod.Namespace, cmName)
+			key := fmt.Sprintf("%s/%s", namespace, cmName)
 			usedConfigMaps[key] = true
 			configMapUsage[key] = append(configMapUsage[key], pod.Name)
+		}
+		markUsed := func(cmName string) {
+			markUsedIn(pod.Namespace, cmName)
 		}
 
 		// Check volume mounts, including projected ConfigMap sources.
@@ -78,13 +81,23 @@ func (ConfigMapAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		// Controllers often receive the name of their ConfigMap as an argument or a
 		// plain environment value, then read it through the Kubernetes API. Only
 		// exact names count, so a short name is not hidden by a longer value.
+		markArgument := func(value string) {
+			markUsed(value)
+			// my-namespace/my-config or $(POD_NAMESPACE)/my-config, as ingress controllers write it
+			if namespace, name, found := strings.Cut(value, "/"); found {
+				if strings.HasPrefix(namespace, "$(") && strings.HasSuffix(namespace, ")") {
+					namespace = pod.Namespace
+				}
+				markUsedIn(namespace, name)
+			}
+		}
 		markContainerConfigMaps := func(command, args []string, envFrom []v1.EnvFromSource, env []v1.EnvVar) {
 			for _, values := range [][]string{command, args} {
 				for _, value := range values {
-					markUsed(value)
+					markArgument(value)
 					// --config-map-name=my-config
 					if flag, name, found := strings.Cut(value, "="); found && strings.HasPrefix(flag, "-") {
-						markUsed(name)
+						markArgument(name)
 					}
 				}
 			}

@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
-	"github.com/spf13/viper"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 )
 
 // Exclusion mutes one known finding by content hash. A muted finding comes
@@ -51,7 +51,7 @@ func FindingHash(kind, name, text string) string {
 // reported through a.Errors rather than aborting the analysis.
 func (a *Analysis) loadExclusions() []Exclusion {
 	var exclusions []Exclusion
-	if err := viper.UnmarshalKey("exclusions", &exclusions); err != nil {
+	if err := settings.UnmarshalKey("exclusions", &exclusions); err != nil {
 		a.Errors = append(a.Errors, fmt.Sprintf("[exclusions] %s", err))
 		return nil
 	}
