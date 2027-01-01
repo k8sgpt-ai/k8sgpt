@@ -2,10 +2,14 @@ package ai
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -329,4 +333,117 @@ func TestAzureAIClient_GetCompletion_WithoutCustomHeaders(t *testing.T) {
 func TestAzureAIClient_GetName(t *testing.T) {
 	client := &AzureAIClient{}
 	assert.Equal(t, "azureopenai", client.GetName())
+}
+
+// ---------------------------------------------------------------------------
+// Microsoft Entra ID
+// ---------------------------------------------------------------------------
+
+// fakeCredential hands out a new token each time, as Entra ID does when the old one expires.
+type fakeCredential struct {
+	scopes []string
+	err    error
+}
+
+func (f *fakeCredential) GetToken(_ context.Context, options policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	f.scopes = append(f.scopes, options.Scopes...)
+	return azcore.AccessToken{Token: fmt.Sprintf("entra-%d", len(f.scopes))}, f.err
+}
+
+func useCredential(t *testing.T, credential azcore.TokenCredential) {
+	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "/var/run/secrets/azure/tokens/azure-identity-token")
+	original := azureCredential
+	azureCredential = func() (azcore.TokenCredential, error) { return credential, nil }
+	t.Cleanup(func() { azureCredential = original })
+}
+
+func TestAzureAIClient_GetCompletion_EntraID(t *testing.T) {
+	tests := []struct {
+		name          string
+		apiType       string
+		password      string
+		noIdentity    bool
+		authorization []string // of two completions
+		apiKey        string
+	}{
+		{name: "AZURE_AD without a token", apiType: "AZURE_AD", authorization: []string{"Bearer entra-1", "Bearer entra-2"}},
+		{name: "AZURE_AD without a token and without workload identity", apiType: "AZURE_AD", noIdentity: true, authorization: []string{"", ""}},
+		{name: "AZURE_AD with a token", apiType: "AZURE_AD", password: "my-token", authorization: []string{"Bearer my-token", "Bearer my-token"}},
+		{name: "AZURE with a key", apiType: "AZURE", password: "my-key", authorization: []string{"", ""}, apiKey: "my-key"},
+		{name: "AZURE without a key", apiType: "AZURE", authorization: []string{"", ""}},
+		{name: "CLOUDFLARE_AZURE without a key", apiType: "CLOUDFLARE_AZURE", authorization: []string{"", ""}},
+		{name: "no type and no key", authorization: []string{"", ""}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useCredential(t, &fakeCredential{})
+			if tt.noIdentity {
+				t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "")
+			}
+			var authorization []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				authorization = append(authorization, r.Header.Get("Authorization"))
+				assert.Equal(t, tt.apiKey, r.Header.Get("api-key"))
+				assert.Equal(t, "shop", r.Header.Get("X-Team"))
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+			}))
+			defer server.Close()
+
+			client := &AzureAIClient{}
+			require.NoError(t, client.Configure(&AIProvider{
+				BaseURL:       server.URL,
+				Model:         "gpt-4",
+				Password:      tt.password,
+				AzureAPIType:  tt.apiType,
+				CustomHeaders: []http.Header{{"X-Team": []string{"shop"}}},
+			}))
+			for range 2 {
+				_, err := client.GetCompletion(t.Context(), "hello")
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.authorization, authorization)
+		})
+	}
+}
+
+func TestAzureAIClient_GetCompletion_EntraIDRefuses(t *testing.T) {
+	useCredential(t, &fakeCredential{err: errors.New("AADSTS70021: no matching federated identity record found")})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the request was sent without a token")
+	}))
+	defer server.Close()
+
+	client := &AzureAIClient{}
+	require.NoError(t, client.Configure(&AIProvider{BaseURL: server.URL, Model: "gpt-4", AzureAPIType: "AZURE_AD"}))
+	_, err := client.GetCompletion(t.Context(), "hello")
+	require.ErrorContains(t, err, "AADSTS70021")
+}
+
+// The server takes the place of the proxy, so that the base URL can be one of Azure Government.
+func TestAzureAIClient_GetCompletion_EntraIDScope(t *testing.T) {
+	credential := &fakeCredential{}
+	useCredential(t, credential)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "k8sgpt.openai.azure.us", r.Host)
+		assert.Equal(t, "Bearer entra-1", r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer server.Close()
+
+	client := &AzureAIClient{}
+	require.NoError(t, client.Configure(&AIProvider{BaseURL: "http://k8sgpt.openai.azure.us", ProxyEndpoint: server.URL, Model: "gpt-4", AzureAPIType: "AZURE_AD"}))
+	_, err := client.GetCompletion(t.Context(), "hello")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://cognitiveservices.azure.us/.default"}, credential.scopes)
+}
+
+func TestAzureTokenScope(t *testing.T) {
+	for baseURL, scope := range map[string]string{
+		"https://k8sgpt.openai.azure.com/":               "https://cognitiveservices.azure.com/.default",
+		"https://k8sgpt.openai.azure.us/":                "https://cognitiveservices.azure.us/.default",
+		"https://k8sgpt.cognitiveservices.azure.us:443/": "https://cognitiveservices.azure.us/.default",
+		"https://ai.example.com/k8sgpt.openai.azure.us":  "https://cognitiveservices.azure.com/.default",
+	} {
+		assert.Equal(t, scope, azureTokenScope(baseURL), baseURL)
+	}
 }
