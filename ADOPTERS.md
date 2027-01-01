@@ -15,6 +15,7 @@ Open a pull request adding a row to the table below. Please sign off your commit
 
 | Organization | Contact (GitHub handle) | Description of use | Status |
 |--------------|-------------------------|--------------------|--------|
+| [Simafri](https://www.simafri.com/en/) | [@simon-vasconcelos-lee](https://github.com/simon-vasconcelos-lee) | Nightly CronJob running the k8sgpt CLI analyzers, without an AI backend, on the k3s cluster of our uptime monitoring | Production |
 | _(Add your organization here)_ | | | |
 
 - **Description of use**: how you use k8sgpt (CLI / operator / MCP), the environment, and rough scale if you can share it.
