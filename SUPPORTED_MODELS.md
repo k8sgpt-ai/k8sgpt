@@ -62,10 +62,6 @@ K8sGPT supports a variety of AI/LLM providers (backends). Some providers have a 
   - us.anthropic.claude-opus-4-5-20251101-v1:0
   - eu.anthropic.claude-opus-4-5-20251101-v1:0
   - global.anthropic.claude-opus-4-5-20251101-v1:0
-  - anthropic.claude-sonnet-4-20250514-v1:0
-  - us.anthropic.claude-sonnet-4-20250514-v1:0
-  - eu.anthropic.claude-sonnet-4-20250514-v1:0
-  - apac.anthropic.claude-sonnet-4-20250514-v1:0
   - us.anthropic.claude-3-7-sonnet-20250219-v1:0
   - eu.anthropic.claude-3-7-sonnet-20250219-v1:0
   - apac.anthropic.claude-3-7-sonnet-20250219-v1:0
@@ -83,7 +79,6 @@ K8sGPT supports a variety of AI/LLM providers (backends). Some providers have a 
   - amazon.nova-lite-v1:0
   - eu.amazon.nova-lite-v1:0
   - us.amazon.nova-lite-v1:0
-  - anthropic.claude-3-haiku-20240307-v1:0
 
 > **Note:**
 > If you use an AWS Bedrock inference profile ARN (e.g., `arn:aws:bedrock:us-east-1:<account>:application-inference-profile/<id>`) as the model, you must still provide a valid modelId (e.g., `anthropic.claude-3-sonnet-20240229-v1:0`). K8sGPT will automatically set the required `X-Amzn-Bedrock-Inference-Profile-ARN` header for you when making requests to Bedrock.
