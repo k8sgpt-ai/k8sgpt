@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
@@ -37,14 +38,14 @@ func LogInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 		if err != nil {
 			message = fmt.Sprintf("request failed. %s", err.Error())
 		}
-		logRequest(logger, fields, int(status.Code(err)), message)
+		logRequest(logger, fields, status.Code(err), message)
 
 		return response, err
 	}
 }
 
-func logRequest(logger *zap.Logger, fields []zap.Field, statusCode int, message string) {
-	if statusCode >= 400 {
+func logRequest(logger *zap.Logger, fields []zap.Field, code codes.Code, message string) {
+	if code != codes.OK {
 		logger.Error(message, fields...)
 	} else {
 		logger.Info(message, fields...)
