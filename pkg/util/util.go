@@ -250,6 +250,16 @@ func LabelsIncludeAny(predefinedSelector, Labels map[string]string) bool {
 	return false
 }
 
+// HasResourceRequest reports whether the pods created from a pod template will
+// have a request for the named resource on the container. The API server sets a
+// missing request to the limit of the same resource, but only on pods and not on
+// pod templates, so a limit in a template counts as a request as well.
+func HasResourceRequest(container v1.Container, name v1.ResourceName) bool {
+	_, request := container.Resources.Requests[name]
+	_, limit := container.Resources.Limits[name]
+	return request || limit
+}
+
 // FetchLatestEvent returns the most recent event of the object, or nil if there is none.
 // When reasons are given, events with any other reason are ignored.
 func FetchLatestEvent(ctx context.Context, kubernetesClient *kubernetes.Client, object v1.ObjectReference, reasons ...string) (*v1.Event, error) {

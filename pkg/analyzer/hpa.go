@@ -15,6 +15,7 @@ package analyzer
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
@@ -150,15 +151,16 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					},
 				})
 			}
-		} else if hpaUsesResourceUtilization(hpa.Spec) {
-			containers := len(podInfo.GetPodSpec().Containers)
-			for _, container := range podInfo.GetPodSpec().Containers {
-				if len(container.Resources.Requests) == 0 {
-					containers--
-				}
-			}
+		} else {
+			// A utilization target cannot be computed when no container has a
+			// request for the resource it scales on.
+			missingRequest := slices.ContainsFunc(hpaUtilizationResources(hpa.Spec), func(name corev1.ResourceName) bool {
+				return !slices.ContainsFunc(podInfo.GetPodSpec().Containers, func(container corev1.Container) bool {
+					return util.HasResourceRequest(container, name)
+				})
+			})
 
-			if containers <= 0 {
+			if missingRequest {
 				doc := apiDoc.GetApiDocV2("spec.scaleTargetRef.kind")
 
 				failures = append(failures, common.Failure{
@@ -202,28 +204,29 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 	return a.Results, nil
 }
 
-// hpaUsesResourceUtilization reports whether the HPA scales on a resource
+// hpaUtilizationResources returns the resources the HPA scales on with a
 // utilization target, the only kind of metric the HPA controller computes as
 // a percentage of container requests. Pods, Object and External metrics, and
 // resource metrics with an AverageValue target, do not need requests. An HPA
 // with no metrics is defaulted by the API server to 80% CPU utilization.
-func hpaUsesResourceUtilization(spec autoscalingv2.HorizontalPodAutoscalerSpec) bool {
+func hpaUtilizationResources(spec autoscalingv2.HorizontalPodAutoscalerSpec) []corev1.ResourceName {
 	if len(spec.Metrics) == 0 {
-		return true
+		return []corev1.ResourceName{corev1.ResourceCPU}
 	}
+	var resources []corev1.ResourceName
 	for _, metric := range spec.Metrics {
 		switch metric.Type {
 		case autoscalingv2.ResourceMetricSourceType:
 			if metric.Resource != nil && metric.Resource.Target.Type == autoscalingv2.UtilizationMetricType {
-				return true
+				resources = append(resources, metric.Resource.Name)
 			}
 		case autoscalingv2.ContainerResourceMetricSourceType:
 			if metric.ContainerResource != nil && metric.ContainerResource.Target.Type == autoscalingv2.UtilizationMetricType {
-				return true
+				resources = append(resources, metric.ContainerResource.Name)
 			}
 		}
 	}
-	return false
+	return resources
 }
 
 type PodInfo interface {
