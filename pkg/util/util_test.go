@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -204,6 +205,18 @@ func TestGetParent(t *testing.T) {
 				Namespace: namespace,
 			},
 		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      ownerName,
+				Namespace: namespace,
+			},
+		},
+		&batchv1.CronJob{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      ownerName,
+				Namespace: namespace,
+			},
+		},
 		&networkingv1.Ingress{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      ownerName,
@@ -265,6 +278,22 @@ func TestGetParent(t *testing.T) {
 			kind:           "DaemonSet",
 			name:           ownerName,
 			expectedOutput: "DaemonSet/test-name",
+		},
+		{
+			kind: "Job",
+		},
+		{
+			kind:           "Job",
+			name:           ownerName,
+			expectedOutput: "Job/test-name",
+		},
+		{
+			kind: "CronJob",
+		},
+		{
+			kind:           "CronJob",
+			name:           ownerName,
+			expectedOutput: "CronJob/test-name",
 		},
 		{
 			kind: "Ingress",
@@ -476,6 +505,24 @@ func TestGetParentFollowsKnownOwners(t *testing.T) {
 				Name:      "app",
 				Namespace: namespace,
 				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "Job", Name: "app"},
+				},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "app",
+				Namespace: namespace,
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "CronJob", Name: "app"},
+				},
+			},
+		},
+		&batchv1.CronJob{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "app",
+				Namespace: namespace,
+				OwnerReferences: []metav1.OwnerReference{
 					{Kind: "Ingress", Name: "app"},
 				},
 			},
@@ -519,6 +566,8 @@ func TestGetParentFollowsKnownOwners(t *testing.T) {
 		"Deployment",
 		"StatefulSet",
 		"DaemonSet",
+		"Job",
+		"CronJob",
 		"Ingress",
 		"MutatingWebhookConfiguration",
 		"ValidatingWebhookConfiguration",

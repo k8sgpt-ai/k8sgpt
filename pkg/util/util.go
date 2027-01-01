@@ -84,6 +84,26 @@ func GetParent(client *kubernetes.Client, meta metav1.ObjectMeta) (string, bool)
 				}
 				return "DaemonSet/" + ds.Name, true
 
+			case "Job":
+				job, err := client.GetClient().BatchV1().Jobs(meta.Namespace).Get(context.Background(), owner.Name, metav1.GetOptions{})
+				if err != nil {
+					return "", false
+				}
+				if parent, found := GetParent(client, job.ObjectMeta); found {
+					return parent, true
+				}
+				return "Job/" + job.Name, true
+
+			case "CronJob":
+				cronJob, err := client.GetClient().BatchV1().CronJobs(meta.Namespace).Get(context.Background(), owner.Name, metav1.GetOptions{})
+				if err != nil {
+					return "", false
+				}
+				if parent, found := GetParent(client, cronJob.ObjectMeta); found {
+					return parent, true
+				}
+				return "CronJob/" + cronJob.Name, true
+
 			case "Ingress":
 				ds, err := client.GetClient().NetworkingV1().Ingresses(meta.Namespace).Get(context.Background(), owner.Name, metav1.GetOptions{})
 				if err != nil {
