@@ -14,7 +14,7 @@ limitations under the License.
 package ai
 
 import (
-	"github.com/spf13/viper"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 )
 
 // AIClientFactory is an interface for creating AI clients
@@ -40,7 +40,7 @@ type ViperConfigProvider struct{}
 
 // UnmarshalKey unmarshals a key from the configuration using Viper
 func (p *ViperConfigProvider) UnmarshalKey(key string, rawVal interface{}) error {
-	return viper.UnmarshalKey(key, rawVal)
+	return settings.UnmarshalKey(key, rawVal)
 }
 
 // Default instances to be used
