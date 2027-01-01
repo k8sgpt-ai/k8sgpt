@@ -18,6 +18,7 @@ import (
 	"slices"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -79,16 +80,21 @@ func analyzeServiceAccounts(a common.Analyzer) ([]common.Result, error) {
 			}
 
 			defaultSAUsers := []string{}
+			sensitive := []common.Sensitive{}
 			for _, pod := range pods.Items {
 				if pod.Spec.ServiceAccountName == "default" {
 					defaultSAUsers = append(defaultSAUsers, pod.Name)
+					sensitive = append(sensitive, common.Sensitive{
+						Unmasked: pod.Name,
+						Masked:   util.MaskString(pod.Name),
+					})
 				}
 			}
 
 			if len(defaultSAUsers) > 0 {
 				failures = append(failures, common.Failure{
 					Text:      fmt.Sprintf("Default service account is being used by pods: %v", defaultSAUsers),
-					Sensitive: []common.Sensitive{},
+					Sensitive: sensitive,
 				})
 			}
 		}
@@ -141,8 +147,13 @@ func analyzeRoleBindings(a common.Analyzer) ([]common.Result, error) {
 		for _, rule := range rules {
 			if containsWildcard(rule.Verbs) || containsWildcard(rule.Resources) {
 				failures = append(failures, common.Failure{
-					Text:      fmt.Sprintf("RoleBinding %s references %s %s which contains wildcard permissions - this is not recommended for security best practices", rb.Name, roleKind, rb.RoleRef.Name),
-					Sensitive: []common.Sensitive{},
+					Text: fmt.Sprintf("RoleBinding %s references %s %s which contains wildcard permissions - this is not recommended for security best practices", rb.Name, roleKind, rb.RoleRef.Name),
+					Sensitive: []common.Sensitive{
+						{
+							Unmasked: rb.RoleRef.Name,
+							Masked:   util.MaskString(rb.RoleRef.Name),
+						},
+					},
 				})
 			}
 		}

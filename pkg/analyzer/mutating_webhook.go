@@ -118,8 +118,8 @@ func (MutatingWebhookAnalyzer) Analyze(a common.Analyzer) ([]common.Result, erro
 					KubernetesDoc: apiDoc.GetApiDocV2("webhooks.clientConfig.service"),
 					Sensitive: []common.Sensitive{
 						{
-							Unmasked: webhookConfig.Namespace,
-							Masked:   util.MaskString(webhookConfig.Namespace),
+							Unmasked: svc.Name,
+							Masked:   util.MaskString(svc.Name),
 						},
 					},
 				})

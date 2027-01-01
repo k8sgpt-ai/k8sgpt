@@ -94,6 +94,7 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		} else {
 			count := 0
 			pods := []string{}
+			sensitive := []common.Sensitive{}
 
 			// Check through container status to check for crashes
 			for _, epSubset := range ep.Subsets {
@@ -104,6 +105,10 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 						count++
 						if addresses.TargetRef != nil {
 							pods = append(pods, addresses.TargetRef.Kind+"/"+addresses.TargetRef.Name)
+							sensitive = append(sensitive, common.Sensitive{
+								Unmasked: addresses.TargetRef.Name,
+								Masked:   util.MaskString(addresses.TargetRef.Name),
+							})
 						}
 					}
 				}
@@ -115,7 +120,7 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 				failures = append(failures, common.Failure{
 					Text:          fmt.Sprintf("Service has not ready endpoints, pods: %s, expected %d", pods, count),
 					KubernetesDoc: doc,
-					Sensitive:     []common.Sensitive{},
+					Sensitive:     sensitive,
 				})
 			}
 		}
