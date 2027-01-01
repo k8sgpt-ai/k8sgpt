@@ -35,6 +35,9 @@ func (e *EKSAnalyzer) Analyze(analysis common.Analyzer) ([]common.Result, error)
 		return cr, err
 	}
 	currentConfig := config.CurrentContext
+	if kubecontext := settings.GetString("kubecontext"); kubecontext != "" {
+		currentConfig = kubecontext
+	}
 
 	if !strings.Contains(currentConfig, "eks") {
 		return cr, errors.New("EKS cluster was not detected")
