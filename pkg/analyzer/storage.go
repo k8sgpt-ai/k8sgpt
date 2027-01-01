@@ -68,8 +68,18 @@ func analyzeStorageClasses(a common.Analyzer) ([]common.Result, error) {
 		return nil, err
 	}
 
+	// Whether there are several defaults depends on all StorageClasses of the
+	// cluster, not only on those selected by name or label.
+	all := scs
+	if a.ResourceName != "" || a.LabelSelector != "" {
+		all, err = a.Client.GetClient().StorageV1().StorageClasses().List(a.Context, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	defaultCount := 0
-	for _, sc := range scs.Items {
+	for _, sc := range all.Items {
 		if isDefaultStorageClass(sc.ObjectMeta) {
 			defaultCount++
 		}

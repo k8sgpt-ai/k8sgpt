@@ -16,6 +16,7 @@ package integration
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/integration/aws"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/integration/kyverno"
@@ -23,8 +24,8 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/integration/keda"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/integration/prometheus"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
-	"github.com/spf13/viper"
 )
 
 type IIntegration interface {
@@ -99,9 +100,7 @@ func (*Integration) Activate(name string, namespace string, activeFilters []stri
 	mergedFilters = append(mergedFilters, integrations[name].GetAnalyzerName()...)
 	uniqueFilters, _ := util.RemoveDuplicates(mergedFilters)
 
-	viper.Set("active_filters", uniqueFilters)
-
-	if err := viper.WriteConfig(); err != nil {
+	if err := settings.Set("active_filters", uniqueFilters); err != nil {
 		return fmt.Errorf("error writing config file: %s", err.Error())
 
 	}
@@ -114,25 +113,17 @@ func (*Integration) Deactivate(name string, namespace string) error {
 		return errors.New("integration not found")
 	}
 
-	activeFilters := viper.GetStringSlice("active_filters")
-
-	// Update filters and remove the specific filters for the integration
-	for _, filter := range integrations[name].GetAnalyzerName() {
-		for x, af := range activeFilters {
-			if af == filter {
-				activeFilters = append(activeFilters[:x], activeFilters[x+1:]...)
-			}
-		}
-
-	}
-
 	if err := integrations[name].UnDeploy(namespace); err != nil {
 		return fmt.Errorf("failed to undeploy %s integration: %w", name, err)
 	}
 
-	viper.Set("active_filters", activeFilters)
-
-	if err := viper.WriteConfig(); err != nil {
+	// Update filters and remove the specific filters for the integration
+	err := settings.UpdateStringSlice("active_filters", func(activeFilters []string) []string {
+		return slices.DeleteFunc(activeFilters, func(filter string) bool {
+			return slices.Contains(integrations[name].GetAnalyzerName(), filter)
+		})
+	})
+	if err != nil {
 		return fmt.Errorf("error writing config file: %s", err.Error())
 
 	}

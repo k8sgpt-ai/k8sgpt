@@ -17,7 +17,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
-	"github.com/spf13/viper"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 )
 
 type Kyverno struct{}
@@ -46,8 +46,8 @@ func (k *Kyverno) OwnsAnalyzer(analyzer string) bool {
 
 func (k *Kyverno) isDeployed() bool {
 	// Check whether Kyverno's API group is available on the cluster.
-	kubecontext := viper.GetString("kubecontext")
-	kubeconfig := viper.GetString("kubeconfig")
+	kubecontext := settings.GetString("kubecontext")
+	kubeconfig := settings.GetString("kubeconfig")
 	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
 	if err != nil {
 		color.Red("Error initialising kubernetes client: %v", err)
@@ -57,7 +57,7 @@ func (k *Kyverno) isDeployed() bool {
 }
 
 func (k *Kyverno) isFilterActive() bool {
-	activeFilters := viper.GetStringSlice("active_filters")
+	activeFilters := settings.GetStringSlice("active_filters")
 
 	for _, filter := range k.GetAnalyzerName() {
 		for _, af := range activeFilters {
