@@ -15,10 +15,14 @@ package analyzer
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -102,7 +106,7 @@ func (IngressAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 
 		// check default backend
 		if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
-			_, err := a.Client.GetClient().CoreV1().Services(ing.Namespace).Get(a.Context, ing.Spec.DefaultBackend.Service.Name, metav1.GetOptions{})
+			svc, err := a.Client.GetClient().CoreV1().Services(ing.Namespace).Get(a.Context, ing.Spec.DefaultBackend.Service.Name, metav1.GetOptions{})
 			if err != nil {
 				doc := apiDoc.GetApiDocV2("spec.defaultBackend.service")
 
@@ -121,6 +125,10 @@ func (IngressAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					},
 				})
 			}
+			if err == nil && !serviceHasIngressPort(svc, ing.Spec.DefaultBackend.Service.Port) {
+				doc := apiDoc.GetApiDocV2("spec.defaultBackend.service.port")
+				failures = append(failures, missingServicePort(svc, ing.Spec.DefaultBackend.Service.Port, doc))
+			}
 		}
 
 		// loop over rules
@@ -133,7 +141,7 @@ func (IngressAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 					if path.Backend.Service == nil {
 						continue
 					}
-					_, err := a.Client.GetClient().CoreV1().Services(ing.Namespace).Get(a.Context, path.Backend.Service.Name, metav1.GetOptions{})
+					svc, err := a.Client.GetClient().CoreV1().Services(ing.Namespace).Get(a.Context, path.Backend.Service.Name, metav1.GetOptions{})
 					if err != nil {
 						doc := apiDoc.GetApiDocV2("spec.rules.http.paths.backend.service")
 
@@ -151,6 +159,10 @@ func (IngressAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 								},
 							},
 						})
+					}
+					if err == nil && !serviceHasIngressPort(svc, path.Backend.Service.Port) {
+						doc := apiDoc.GetApiDocV2("spec.rules.http.paths.backend.service.port")
+						failures = append(failures, missingServicePort(svc, path.Backend.Service.Port, doc))
 					}
 				}
 			}
@@ -214,4 +226,57 @@ func (IngressAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 // ingress classes without requiring explicit IngressClass resources.
 func isGKEBuiltInIngressClass(className string) bool {
 	return className == "gce" || className == "gce-internal"
+}
+
+// serviceHasIngressPort reports whether an Ingress backend can use this port of the Service.
+func serviceHasIngressPort(svc *corev1.Service, port networkingv1.ServiceBackendPort) bool {
+	// ingress-nginx passes the port of an ExternalName Service on as it is. The AWS Load Balancer Controller reads the
+	// real backend from an annotation when the port is named use-annotation.
+	if svc.Spec.Type == corev1.ServiceTypeExternalName || port.Name == "use-annotation" {
+		return true
+	}
+	want := ingressPortString(port)
+	for _, p := range svc.Spec.Ports {
+		// Only name and port are correct, but ingress-nginx also accepts the targetPort, so such an Ingress can work.
+		if p.Name == want || strconv.Itoa(int(p.Port)) == want || p.TargetPort.String() == want {
+			return true
+		}
+	}
+	return false
+}
+
+func missingServicePort(svc *corev1.Service, port networkingv1.ServiceBackendPort, doc string) common.Failure {
+	ports := make([]string, 0, len(svc.Spec.Ports))
+	for _, p := range svc.Spec.Ports {
+		text := strconv.Itoa(int(p.Port))
+		if p.Name != "" {
+			text = fmt.Sprintf("%s (%s)", text, p.Name)
+		}
+		ports = append(ports, text)
+	}
+	has := "has no ports"
+	if len(ports) > 0 {
+		has = "only has " + strings.Join(ports, ", ")
+	}
+	return common.Failure{
+		Text:          fmt.Sprintf("Ingress uses port %s of the service %s/%s, but the service %s.", ingressPortString(port), svc.Namespace, svc.Name, has),
+		KubernetesDoc: doc,
+		Sensitive: []common.Sensitive{
+			{
+				Unmasked: svc.Namespace,
+				Masked:   util.MaskString(svc.Namespace),
+			},
+			{
+				Unmasked: svc.Name,
+				Masked:   util.MaskString(svc.Name),
+			},
+		},
+	}
+}
+
+func ingressPortString(port networkingv1.ServiceBackendPort) string {
+	if port.Name != "" {
+		return port.Name
+	}
+	return strconv.Itoa(int(port.Number))
 }

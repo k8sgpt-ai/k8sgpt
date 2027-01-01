@@ -29,6 +29,11 @@ var (
 		Name: "analyzer_errors",
 		Help: "Number of errors detected by analyzer",
 	}, []string{"analyzer_name", "object_name", "namespace"})
+	AnalyzerDurationMetric = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "analyzer_duration_seconds",
+		Help:    "Time taken by each analyzer to complete, in seconds",
+		Buckets: prometheus.ExponentialBuckets(0.01, 2, 14),
+	}, []string{"analyzer_name"})
 )
 
 var coreAnalyzerMap = map[string]common.IAnalyzer{
@@ -72,11 +77,17 @@ var additionalAnalyzerMap = map[string]common.IAnalyzer{
 	"DNS":                       DNSAnalyzer{},
 }
 
-func ListFilters() ([]string, []string, []string) {
+// CoreFilters lists the analyzers that run when no filters are active.
+func CoreFilters() []string {
 	coreKeys := make([]string, 0, len(coreAnalyzerMap))
 	for k := range coreAnalyzerMap {
 		coreKeys = append(coreKeys, k)
 	}
+	return coreKeys
+}
+
+func ListFilters() ([]string, []string, []string) {
+	coreKeys := CoreFilters()
 
 	additionalKeys := make([]string, 0, len(additionalAnalyzerMap))
 	for k := range additionalAnalyzerMap {

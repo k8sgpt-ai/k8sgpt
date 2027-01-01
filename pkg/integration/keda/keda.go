@@ -13,9 +13,9 @@ import (
 	"github.com/fatih/color"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"github.com/kedacore/keda/v2/pkg/generated/clientset/versioned/typed/keda/v1alpha1"
 	helmclient "github.com/mittwald/go-helm-client"
-	"github.com/spf13/viper"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/repo"
@@ -83,7 +83,7 @@ func (k *Keda) helmClient(namespace string) (helmclient.Client, error) {
 // kubeRestConfig returns the REST config for the cluster selected by
 // --kubeconfig and --kubecontext.
 func kubeRestConfig() (*rest.Config, error) {
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return nil, fmt.Errorf("initialising kubernetes client: %w", err)
 	}
@@ -128,8 +128,8 @@ func (k *Keda) Deploy(namespace string) error {
 }
 
 func (k *Keda) UnDeploy(namespace string) error {
-	kubecontext := viper.GetString("kubecontext")
-	kubeconfig := viper.GetString("kubeconfig")
+	kubecontext := settings.GetString("kubecontext")
+	kubeconfig := settings.GetString("kubeconfig")
 	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
 	if err != nil {
 		return fmt.Errorf("initialising kubernetes client: %w", err)
@@ -330,7 +330,7 @@ func (k *Keda) OwnsAnalyzer(analyzer string) bool {
 }
 
 func (k *Keda) isFilterActive() bool {
-	activeFilters := viper.GetStringSlice("active_filters")
+	activeFilters := settings.GetStringSlice("active_filters")
 
 	for _, filter := range k.GetAnalyzerName() {
 		for _, af := range activeFilters {
@@ -344,8 +344,8 @@ func (k *Keda) isFilterActive() bool {
 }
 
 func (k *Keda) isDeployed() bool {
-	kubecontext := viper.GetString("kubecontext")
-	kubeconfig := viper.GetString("kubeconfig")
+	kubecontext := settings.GetString("kubecontext")
+	kubeconfig := settings.GetString("kubeconfig")
 	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
 	if err != nil {
 		color.Red("Error initialising kubernetes client: %v", err)

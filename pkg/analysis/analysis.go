@@ -37,9 +37,9 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/custom"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
 	"github.com/schollz/progressbar/v3"
-	"github.com/spf13/viper"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -102,9 +102,9 @@ func NewAnalysis(
 	burst int,
 ) (*Analysis, error) {
 	// Get kubernetes client from viper.
-	kubecontext := viper.GetString("kubecontext")
-	kubeconfig := viper.GetString("kubeconfig")
-	verbose := viper.GetBool("verbose")
+	kubecontext := settings.GetString("kubecontext")
+	kubeconfig := settings.GetString("kubeconfig")
+	verbose := settings.GetBool("verbose")
 	client, err := kubernetes.NewClient(kubecontext, kubeconfig, kubernetes.WithRateLimits(float32(qps), burst))
 	if verbose {
 		fmt.Fprintln(os.Stderr, "Debug: Checking kubernetes client initialization.")
@@ -173,7 +173,7 @@ func NewAnalysis(
 	if verbose {
 		fmt.Fprintln(os.Stderr, "Debug: Checking AI configuration.")
 	}
-	if err := viper.UnmarshalKey("ai", &configAI); err != nil {
+	if err := settings.UnmarshalKey("ai", &configAI); err != nil {
 		return nil, err
 	}
 
@@ -256,7 +256,7 @@ func NewAnalysis(
 
 func (a *Analysis) CustomAnalyzersAreAvailable() bool {
 	var customAnalyzers []custom.CustomAnalyzer
-	if err := viper.UnmarshalKey("custom_analyzers", &customAnalyzers); err != nil {
+	if err := settings.UnmarshalKey("custom_analyzers", &customAnalyzers); err != nil {
 		return false
 	}
 	return len(customAnalyzers) > 0
@@ -275,7 +275,7 @@ func (a *Analysis) RunCustomAnalysis() {
 	}
 
 	var customAnalyzers []custom.CustomAnalyzer
-	if err := viper.UnmarshalKey("custom_analyzers", &customAnalyzers); err != nil {
+	if err := settings.UnmarshalKey("custom_analyzers", &customAnalyzers); err != nil {
 		a.Errors = append(a.Errors, err.Error())
 		return
 	}
@@ -292,7 +292,7 @@ func (a *Analysis) RunCustomAnalysis() {
 	semaphore := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
 	var mutex sync.Mutex
-	verbose := viper.GetBool("verbose")
+	verbose := settings.GetBool("verbose")
 	if verbose {
 		if len(customAnalyzers) == 0 {
 			fmt.Fprintln(os.Stderr, "Debug: No custom analyzers found.")
@@ -390,8 +390,8 @@ func (a *Analysis) RunAnalysis() {
 		}
 	}
 
-	activeFilters := viper.GetStringSlice("active_filters")
-	verbose := viper.GetBool("verbose")
+	activeFilters := settings.GetStringSlice("active_filters")
+	verbose := settings.GetBool("verbose")
 
 	coreAnalyzerMap, analyzerMap := analyzer.GetAnalyzerMap()
 
@@ -480,31 +480,26 @@ func (a *Analysis) RunAnalysis() {
 	wg.Wait()
 }
 
-func (a *Analysis) executeAnalyzer(analyzer common.IAnalyzer, filter string, analyzerConfig common.Analyzer, semaphore chan struct{}, wg *sync.WaitGroup, mutex *sync.Mutex) {
+func (a *Analysis) executeAnalyzer(selected common.IAnalyzer, filter string, analyzerConfig common.Analyzer, semaphore chan struct{}, wg *sync.WaitGroup, mutex *sync.Mutex) {
 	defer wg.Done()
 
-	var startTime time.Time
-	var elapsedTime time.Duration
-
-	// Start the timer
-	if a.WithStats {
-		startTime = time.Now()
-	}
+	// Start the timer. Every run is timed so the Prometheus histogram is
+	// populated whether or not --with-stat was requested.
+	startTime := time.Now()
 
 	// Run the analyzer
-	verbose := viper.GetBool("verbose")
+	verbose := settings.GetBool("verbose")
 	if verbose {
-		fmt.Fprintf(os.Stderr, "Debug: %s launched.\n", reflect.TypeOf(analyzer).Name())
+		fmt.Fprintf(os.Stderr, "Debug: %s launched.\n", reflect.TypeOf(selected).Name())
 	}
-	results, err := analyzer.Analyze(analyzerConfig)
+	results, err := selected.Analyze(analyzerConfig)
 	if err != nil {
 		// stdout carries the report (json output must stay parseable)
 		fmt.Fprintln(os.Stderr, err)
 	}
 	// Measure the time taken
-	if a.WithStats {
-		elapsedTime = time.Since(startTime)
-	}
+	elapsedTime := time.Since(startTime)
+	analyzer.AnalyzerDurationMetric.WithLabelValues(filter).Observe(elapsedTime.Seconds())
 	stat := common.AnalysisStats{
 		Analyzer:     filter,
 		DurationTime: elapsedTime,
@@ -519,7 +514,7 @@ func (a *Analysis) executeAnalyzer(analyzer common.IAnalyzer, filter string, ana
 		}
 		a.Errors = append(a.Errors, fmt.Sprintf("[%s] %s", filter, err))
 		if verbose {
-			fmt.Fprintf(os.Stderr, "Debug: %s completed with errors.\n", reflect.TypeOf(analyzer).Name())
+			fmt.Fprintf(os.Stderr, "Debug: %s completed with errors.\n", reflect.TypeOf(selected).Name())
 		}
 	} else {
 		if a.WithStats {
@@ -527,7 +522,7 @@ func (a *Analysis) executeAnalyzer(analyzer common.IAnalyzer, filter string, ana
 		}
 		a.Results = append(a.Results, results...)
 		if verbose {
-			fmt.Fprintf(os.Stderr, "Debug: %s completed without errors.\n", reflect.TypeOf(analyzer).Name())
+			fmt.Fprintf(os.Stderr, "Debug: %s completed without errors.\n", reflect.TypeOf(selected).Name())
 		}
 	}
 	<-semaphore
@@ -656,7 +651,7 @@ func (a *Analysis) GetAIResults(output string, anonymize bool) error {
 		return nil
 	}
 
-	verbose := viper.GetBool("verbose")
+	verbose := settings.GetBool("verbose")
 	if verbose {
 		fmt.Fprintln(os.Stderr, "Debug: Generating AI analysis.")
 	}

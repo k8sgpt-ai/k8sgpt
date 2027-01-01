@@ -102,8 +102,10 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		scaleTargetRef := hpa.Spec.ScaleTargetRef
 		var podInfo PodInfo
 		var targetErr error
-		supportedKind := true
 
+		// Other kinds are not looked up. The HPA controller scales everything
+		// with a /scale subresource, for example an Argo Rollout, and when it
+		// can't, it sets AbleToScale=False, which is reported above.
 		switch strings.ToLower(scaleTargetRef.Kind) {
 		case "deployment":
 			deployment, err := a.Client.GetClient().AppsV1().Deployments(hpa.Namespace).Get(a.Context, scaleTargetRef.Name, metav1.GetOptions{})
@@ -129,18 +131,12 @@ func (HpaAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			if err == nil {
 				podInfo = StatefulSetInfo{ss}
 			}
-		default:
-			supportedKind = false
-			failures = append(failures, common.Failure{
-				Text:      fmt.Sprintf("HorizontalPodAutoscaler uses %s as ScaleTargetRef which is not an option.", scaleTargetRef.Kind),
-				Sensitive: []common.Sensitive{},
-			})
 		}
 
 		if podInfo == nil {
 			// Only NotFound confirms that the target is missing. Other lookup
 			// errors leave it unverified; independent HPA findings still apply.
-			if supportedKind && apierrors.IsNotFound(targetErr) {
+			if apierrors.IsNotFound(targetErr) {
 				doc := apiDoc.GetApiDocV2("spec.scaleTargetRef")
 
 				failures = append(failures, common.Failure{
