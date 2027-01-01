@@ -7,7 +7,7 @@ import (
 	schemav1 "buf.build/gen/go/k8sgpt-ai/k8sgpt/protocolbuffers/go/schema/v1"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/cache"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/custom"
-	"github.com/spf13/viper"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -29,20 +29,17 @@ func (h *Handler) ApplyConfig(ctx context.Context, i *schemav1.AddConfigRequest)
 	}
 	if i.CustomAnalyzers != nil {
 		// We need to add the custom analyzers to the viper config and save them
-		var customAnalyzers = make([]custom.CustomAnalyzer, 0)
-		if err := viper.UnmarshalKey("custom_analyzers", &customAnalyzers); err != nil {
-			return err
-		} else {
+		err := settings.Update("custom_analyzers", func(customAnalyzers []custom.CustomAnalyzer) ([]custom.CustomAnalyzer, error) {
 			// If there are analyzers are already in the config we will append the ones with new names
 			for _, ca := range i.CustomAnalyzers {
 				if ca == nil {
-					return status.Error(codes.InvalidArgument, "custom analyzer cannot be nil")
+					return nil, status.Error(codes.InvalidArgument, "custom analyzer cannot be nil")
 				}
 				if ca.Name == "" {
-					return status.Error(codes.InvalidArgument, "custom analyzer name cannot be empty")
+					return nil, status.Error(codes.InvalidArgument, "custom analyzer name cannot be empty")
 				}
 				if ca.Connection == nil {
-					return status.Error(codes.InvalidArgument, fmt.Sprintf("custom analyzer %s connection cannot be nil", ca.Name))
+					return nil, status.Error(codes.InvalidArgument, fmt.Sprintf("custom analyzer %s connection cannot be nil", ca.Name))
 				}
 				exists := false
 				for _, c := range customAnalyzers {
@@ -61,11 +58,10 @@ func (h *Handler) ApplyConfig(ctx context.Context, i *schemav1.AddConfigRequest)
 					})
 				}
 			}
-			// save the config
-			viper.Set("custom_analyzers", customAnalyzers)
-			if err := viper.WriteConfig(); err != nil {
-				return err
-			}
+			return customAnalyzers, nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	if i.Cache != nil {

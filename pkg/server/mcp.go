@@ -24,9 +24,9 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/analysis"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/server/config"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/spf13/viper"
 	"go.uber.org/zap"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -453,7 +453,7 @@ func (s *K8sGptMCPServer) handleAnalyze(ctx context.Context, request mcp.CallToo
 
 	// Get stored filters if not specified
 	if len(req.Filters) == 0 {
-		req.Filters = viper.GetStringSlice("active_filters")
+		req.Filters = settings.GetStringSlice("active_filters")
 	}
 
 	// Validate MaxConcurrency to prevent excessive memory allocation
@@ -523,7 +523,7 @@ func validateMaxConcurrency(maxConcurrency int) int {
 // handleClusterInfo handles the cluster-info tool
 func (s *K8sGptMCPServer) handleClusterInfo(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	// Create a new Kubernetes client
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return mcp.NewToolResultErrorf("failed to create Kubernetes client: %v", err), nil
 	}
@@ -663,7 +663,7 @@ func (s *K8sGptMCPServer) registerResources() error {
 
 func (s *K8sGptMCPServer) getClusterInfo(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
 	// Create a new Kubernetes client
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Kubernetes client: %v", err)
 	}
@@ -699,7 +699,7 @@ func (s *K8sGptMCPServer) getClusterInfo(ctx context.Context, request mcp.ReadRe
 }
 
 func (s *K8sGptMCPServer) getNamespacesResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
-	client, err := kubernetes.NewClient(viper.GetString("kubecontext"), viper.GetString("kubeconfig"))
+	client, err := kubernetes.NewClient(settings.GetString("kubecontext"), settings.GetString("kubeconfig"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Kubernetes client: %v", err)
 	}
@@ -739,7 +739,7 @@ func (s *K8sGptMCPServer) getNamespacesResource(ctx context.Context, request mcp
 }
 
 func (s *K8sGptMCPServer) getActiveFiltersResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
-	activeFilters := viper.GetStringSlice("active_filters")
+	activeFilters := settings.GetStringSlice("active_filters")
 
 	data, err := json.Marshal(map[string]interface{}{
 		"activeFilters": activeFilters,

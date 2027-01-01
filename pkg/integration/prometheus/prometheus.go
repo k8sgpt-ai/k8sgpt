@@ -9,7 +9,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
-	"github.com/spf13/viper"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 )
 
 const (
@@ -30,8 +30,8 @@ func (p *Prometheus) Deploy(namespace string) error {
 	// TODO(pintohutch): add timeout or inherit an upstream context
 	// for better signal management.
 	ctx := context.Background()
-	kubecontext := viper.GetString("kubecontext")
-	kubeconfig := viper.GetString("kubeconfig")
+	kubecontext := settings.GetString("kubecontext")
+	kubeconfig := settings.GetString("kubeconfig")
 	client, err := kubernetes.NewClient(kubecontext, kubeconfig)
 	if err != nil {
 		color.Red("Error initialising kubernetes client: %v", err)
@@ -91,7 +91,7 @@ func (p *Prometheus) OwnsAnalyzer(analyzer string) bool {
 }
 
 func (t *Prometheus) IsActivate() bool {
-	activeFilters := viper.GetStringSlice("active_filters")
+	activeFilters := settings.GetStringSlice("active_filters")
 
 	for _, filter := range t.GetAnalyzerName() {
 		for _, af := range activeFilters {

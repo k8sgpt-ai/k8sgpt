@@ -76,6 +76,54 @@ func TestConfigMapAnalyzer_LiteralNameUsage(t *testing.T) {
 			args:          []string{"--config=controller-config"},
 			unused:        true,
 		},
+		{
+			// ingress-nginx
+			name:          "namespace variable in the --flag=namespace/name form",
+			configMapName: "ingress-nginx-controller",
+			args:          []string{"/nginx-ingress-controller", "--configmap=$(POD_NAMESPACE)/ingress-nginx-controller"},
+		},
+		{
+			// NGINX Ingress Controller
+			name:          "namespace variable after a flag with a single dash",
+			configMapName: "nginx-config",
+			args:          []string{"-nginx-configmaps=$(POD_NAMESPACE)/nginx-config"},
+		},
+		{
+			// HAProxy Kubernetes Ingress Controller
+			name:          "namespace of the pod in the --flag=namespace/name form",
+			configMapName: "haproxy-kubernetes-ingress",
+			args:          []string{"--configmap=default/haproxy-kubernetes-ingress"},
+		},
+		{
+			name:          "argument holding the whole namespace/name",
+			configMapName: "controller-config",
+			args:          []string{"--configmap", "default/controller-config"},
+		},
+		{
+			name:          "namespace/name used by a pod in another namespace",
+			configMapName: "tcp-services",
+			podNamespace:  "other",
+			args:          []string{"--configmap-tcp-services=default/tcp-services"},
+		},
+		{
+			name:          "same name in another namespace",
+			configMapName: "controller-config",
+			args:          []string{"--configmap=other/controller-config"},
+			unused:        true,
+		},
+		{
+			name:          "namespace variable of a pod in another namespace",
+			configMapName: "controller-config",
+			podNamespace:  "other",
+			args:          []string{"--configmap=$(POD_NAMESPACE)/controller-config"},
+			unused:        true,
+		},
+		{
+			name:          "name at the end of a path or an image",
+			configMapName: "nginx-config",
+			args:          []string{"/etc/nginx-config", "--config=/etc/nginx-config", "--image=registry.example.com/default/nginx-config"},
+			unused:        true,
+		},
 	}
 
 	containerTypes := map[string]func(command, args []string, env []v1.EnvVar) v1.PodSpec{

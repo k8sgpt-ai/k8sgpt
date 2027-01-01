@@ -21,15 +21,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/ai"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/analysis"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/analyzer"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/custom"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -287,6 +290,62 @@ func TestFilterToolsStartFromCoreFilters(t *testing.T) {
 			require.ElementsMatch(t, tt.want, viper.GetStringSlice("active_filters"))
 		})
 	}
+}
+
+// The MCP server runs tool calls in parallel, and clients often send several at once.
+func TestParallelConfigurationChanges(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	viper.SetConfigFile(filepath.Join(t.TempDir(), "config.yaml"))
+
+	s := &K8sGptMCPServer{}
+	call := func(handler func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error), args map[string]any) {
+		result, err := handler(context.Background(), mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: args}})
+		assert.NoError(t, err)
+		assert.False(t, result.IsError, "unexpected tool error: %+v", result.Content)
+	}
+
+	added := []string{"Log", "Gateway", "HTTPRoute", "Storage", "Security", "NetworkPolicy"}
+	var wantAnalyzers []string
+	var writers, readers sync.WaitGroup
+	done := make(chan struct{})
+	for _, filter := range added {
+		for round := range 20 {
+			wantAnalyzers = append(wantAnalyzers, filter+strconv.Itoa(round))
+		}
+		writers.Go(func() {
+			for round := range 20 {
+				call(s.handleAddFilters, map[string]any{"filters": []string{filter}})
+				call(s.handleConfig, map[string]any{"customAnalyzers": []map[string]any{
+					{"name": filter + strconv.Itoa(round), "connection": map[string]any{"url": "localhost", "port": 8080}},
+				}})
+				call(s.handleRemoveFilters, map[string]any{"filters": []string{filter}})
+				call(s.handleAddFilters, map[string]any{"filters": []string{filter}})
+			}
+		})
+		readers.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					call(s.handleListFilters, nil)
+				}
+			}
+		})
+	}
+	writers.Wait()
+	close(done)
+	readers.Wait()
+
+	require.Subset(t, viper.GetStringSlice("active_filters"), added)
+	var analyzers []custom.CustomAnalyzer
+	require.NoError(t, viper.UnmarshalKey("custom_analyzers", &analyzers))
+	var gotAnalyzers []string
+	for _, a := range analyzers {
+		gotAnalyzers = append(gotAnalyzers, a.Name)
+	}
+	require.ElementsMatch(t, wantAnalyzers, gotAnalyzers)
 }
 
 func TestHandleConfigCustomAnalyzersValidation(t *testing.T) {

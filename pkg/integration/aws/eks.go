@@ -2,7 +2,6 @@ package aws
 
 import (
 	"errors"
-	"github.com/spf13/viper"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/eks"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/settings"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -82,7 +82,7 @@ func (e *EKSAnalyzer) Analyze(analysis common.Analyzer) ([]common.Result, error)
 // os.UserHomeDir() so the default works across platforms (on Windows the HOME
 // environment variable is typically unset).
 func getKubeconfigPath() (string, error) {
-	if kubeconfig := viper.GetString("kubeconfig"); kubeconfig != "" {
+	if kubeconfig := settings.GetString("kubeconfig"); kubeconfig != "" {
 		return kubeconfig, nil
 	}
 
