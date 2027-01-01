@@ -667,6 +667,150 @@ func TestPodAnalyzerResolvedStartWarning(t *testing.T) {
 	}
 }
 
+func TestPodAnalyzerVolumeAttachFailures(t *testing.T) {
+	const (
+		multiAttach = `Multi-Attach error for volume "pvc-data" Volume is already used by pod(s) db-0`
+		// Kubernetes 1.37, 1.36.4 and 1.35.9 changed the wording of the Multi-Attach error.
+		waitDetach  = `Waiting for detach for volume "pvc-data" Volume is already used by pod(s) db-0`
+		attachData  = `AttachVolume.Attach failed for volume "pvc-data" : rpc error: code = NotFound desc = volume not found`
+		attachLogs  = `AttachVolume.Attach failed for volume "pvc-logs" : rpc error: code = NotFound desc = volume not found`
+		attachedOK  = `AttachVolume.Attach succeeded for volume "pvc-data" `
+		mountConfig = `MountVolume.SetUp failed for volume "cfg" : configmap "db-config" not found`
+	)
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-1", Namespace: "default", UID: "pod-uid"},
+		Status: v1.PodStatus{
+			Phase: v1.PodPending,
+			ContainerStatuses: []v1.ContainerStatus{{
+				Name:  "db",
+				State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+			}},
+		},
+	}
+	event := func(eventType, reason, message string, second int64) *v1.Event {
+		return &v1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d-%d", strings.ToLower(reason), second, len(message)), Namespace: pod.Namespace},
+			InvolvedObject: v1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID},
+			Type:           eventType,
+			Reason:         reason,
+			Message:        message,
+			LastTimestamp:  metav1.Unix(second, 0),
+		}
+	}
+	attachFailed := func(message string, second int64) *v1.Event {
+		return event(v1.EventTypeWarning, "FailedAttachVolume", message, second)
+	}
+	attached := func(second int64) *v1.Event {
+		return event(v1.EventTypeNormal, "SuccessfulAttachVolume", attachedOK, second)
+	}
+	mountFailed := func(second int64) *v1.Event {
+		return event(v1.EventTypeWarning, "FailedMount", mountConfig, second)
+	}
+	earlierPod := attachFailed(multiAttach, 1)
+	earlierPod.InvolvedObject.UID = "old-uid"
+
+	tests := []struct {
+		name   string
+		events []runtime.Object
+		want   []string // failure texts in order; empty means no result
+	}{
+		{
+			name:   "volume is still attached to another node",
+			events: []runtime.Object{attachFailed(multiAttach, 1)},
+			want:   []string{multiAttach},
+		},
+		{
+			name:   "volume is still attached to another node, newer wording",
+			events: []runtime.Object{attachFailed(waitDetach, 1), mountFailed(120)},
+			want:   []string{waitDetach, mountConfig},
+		},
+		{
+			name:   "volume attached since, newer wording",
+			events: []runtime.Object{attachFailed(waitDetach, 1), attached(30)},
+		},
+		{
+			name:   "attach failure behind a newer mount failure",
+			events: []runtime.Object{attachFailed(multiAttach, 1), mountFailed(120)},
+			want:   []string{multiAttach, mountConfig},
+		},
+		{
+			name:   "newest failure of each volume",
+			events: []runtime.Object{attachFailed(attachLogs, 5), attachFailed(multiAttach, 1), attachFailed(attachData, 30)},
+			want:   []string{attachData, attachLogs},
+		},
+		{
+			name:   "volume attached since",
+			events: []runtime.Object{attachFailed(multiAttach, 1), attached(30)},
+		},
+		{
+			name:   "volume attached in the same second",
+			events: []runtime.Object{attached(1), attachFailed(multiAttach, 1)},
+		},
+		{
+			name:   "one of two volumes attached since",
+			events: []runtime.Object{attachFailed(multiAttach, 1), attachFailed(attachLogs, 1), attached(30)},
+			want:   []string{attachLogs},
+		},
+		{
+			name:   "attach event lost but the image is being pulled",
+			events: []runtime.Object{attachFailed(multiAttach, 1), event(v1.EventTypeNormal, "Pulling", "Pulling image", 30)},
+		},
+		{
+			name:   "earlier pod with the same name",
+			events: []runtime.Object{earlierPod},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(append(tt.events, pod)...)},
+				Context:   t.Context(),
+				Namespace: pod.Namespace,
+			})
+			require.NoError(t, err)
+			if len(tt.want) == 0 {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			var got []string
+			for _, failure := range results[0].Error {
+				got = append(got, failure.Text)
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPodAnalyzerStartingPodWithoutWarning(t *testing.T) {
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "pod-uid"},
+		Status: v1.PodStatus{
+			Phase: v1.PodPending,
+			ContainerStatuses: []v1.ContainerStatus{{
+				Name:  "web",
+				State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+			}},
+		},
+	}
+	client := fake.NewSimpleClientset(pod)
+	results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+		Client:    &kubernetes.Client{Client: client},
+		Context:   t.Context(),
+		Namespace: pod.Namespace,
+	})
+	require.NoError(t, err)
+	require.Empty(t, results)
+
+	eventLists := 0
+	for _, action := range client.Actions() {
+		if action.Matches("list", "events") {
+			eventLists++
+		}
+	}
+	require.Equal(t, 1, eventLists, "a starting pod without a warning needs one request for events")
+}
+
 func TestPodAnalyzerProbeKills(t *testing.T) {
 	probeEvent := func(name, container, message string, at time.Time) *v1.Event {
 		return &v1.Event{

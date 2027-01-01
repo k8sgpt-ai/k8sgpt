@@ -17,6 +17,7 @@ import (
 	"fmt"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -170,6 +171,19 @@ func analyzePersistentVolumeClaims(a common.Analyzer) ([]common.Result, error) {
 		// Check for PVC state issues first (most critical)
 		switch pvc.Status.Phase {
 		case v1.ClaimPending:
+			// With volumeBindingMode WaitForFirstConsumer, a claim stays Pending
+			// until a pod uses it. The PV controller keeps sending this event
+			// while that is all the claim waits for, and other events once a pod
+			// is there, so only the latest event tells the two apart.
+			evt, err := util.FetchLatestEvent(a.Context, a.Client, v1.ObjectReference{
+				Kind:      "PersistentVolumeClaim",
+				Namespace: pvc.Namespace,
+				Name:      pvc.Name,
+				UID:       pvc.UID,
+			})
+			if err == nil && evt != nil && evt.Reason == "WaitForFirstConsumer" {
+				continue
+			}
 			failures = append(failures, common.Failure{
 				Text:      fmt.Sprintf("PersistentVolumeClaim %s is in Pending state", pvc.Name),
 				Sensitive: []common.Sensitive{},

@@ -135,7 +135,15 @@ func (k *Keda) UnDeploy(namespace string) error {
 		return fmt.Errorf("initialising kubernetes client: %w", err)
 	}
 
-	kedaNamespace, _ := k.GetNamespace()
+	kedaNamespace, err := k.GetNamespace()
+	if status.Code(err) == codes.NotFound {
+		// Not installed by K8sGPT, for example activated with --no-install.
+		color.Yellow("Helm release %s not found, so nothing is deleted in the cluster.", ReleaseName)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("looking for Helm release %s: %w", ReleaseName, err)
+	}
 	color.Blue(fmt.Sprintf("Keda namespace: %s\n", kedaNamespace))
 
 	kClient, err := v1alpha1.NewForConfig(client.Config)
@@ -274,7 +282,7 @@ func (k *Keda) GetAnalyzerName() []string {
 // namespace, as `helm list --all-namespaces` does, so it finds the release
 // both where it is stored now and where older K8sGPT versions stored it.
 func (k *Keda) GetNamespace() (string, error) {
-	releases, err := k.deployedReleases()
+	releases, err := k.installedReleases()
 	if err != nil {
 		return "", err
 	}
@@ -286,9 +294,11 @@ func (k *Keda) GetNamespace() (string, error) {
 	return "", status.Error(codes.NotFound, "keda release not found")
 }
 
-// deployedReleases lists deployed Helm releases in every namespace of the
-// cluster selected by --kubeconfig and --kubecontext.
-func (k *Keda) deployedReleases() ([]*release.Release, error) {
+// installedReleases lists the Helm releases in every namespace of the cluster
+// selected by --kubeconfig and --kubecontext. A failed or interrupted
+// installation counts too. An uninstalled release whose history was kept
+// doesn't.
+func (k *Keda) installedReleases() ([]*release.Release, error) {
 	if k.helm != nil {
 		return k.helm.ListDeployedReleases()
 	}
@@ -306,7 +316,7 @@ func (k *Keda) deployedReleases() ([]*release.Release, error) {
 	}
 	list := action.NewList(cfg)
 	list.AllNamespaces = true
-	list.StateMask = action.ListDeployed
+	list.StateMask = action.ListAll &^ action.ListUninstalled
 	return list.Run()
 }
 

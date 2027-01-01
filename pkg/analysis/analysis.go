@@ -480,31 +480,26 @@ func (a *Analysis) RunAnalysis() {
 	wg.Wait()
 }
 
-func (a *Analysis) executeAnalyzer(analyzer common.IAnalyzer, filter string, analyzerConfig common.Analyzer, semaphore chan struct{}, wg *sync.WaitGroup, mutex *sync.Mutex) {
+func (a *Analysis) executeAnalyzer(selected common.IAnalyzer, filter string, analyzerConfig common.Analyzer, semaphore chan struct{}, wg *sync.WaitGroup, mutex *sync.Mutex) {
 	defer wg.Done()
 
-	var startTime time.Time
-	var elapsedTime time.Duration
-
-	// Start the timer
-	if a.WithStats {
-		startTime = time.Now()
-	}
+	// Start the timer. Every run is timed so the Prometheus histogram is
+	// populated whether or not --with-stat was requested.
+	startTime := time.Now()
 
 	// Run the analyzer
 	verbose := settings.GetBool("verbose")
 	if verbose {
-		fmt.Fprintf(os.Stderr, "Debug: %s launched.\n", reflect.TypeOf(analyzer).Name())
+		fmt.Fprintf(os.Stderr, "Debug: %s launched.\n", reflect.TypeOf(selected).Name())
 	}
-	results, err := analyzer.Analyze(analyzerConfig)
+	results, err := selected.Analyze(analyzerConfig)
 	if err != nil {
 		// stdout carries the report (json output must stay parseable)
 		fmt.Fprintln(os.Stderr, err)
 	}
 	// Measure the time taken
-	if a.WithStats {
-		elapsedTime = time.Since(startTime)
-	}
+	elapsedTime := time.Since(startTime)
+	analyzer.AnalyzerDurationMetric.WithLabelValues(filter).Observe(elapsedTime.Seconds())
 	stat := common.AnalysisStats{
 		Analyzer:     filter,
 		DurationTime: elapsedTime,
@@ -519,7 +514,7 @@ func (a *Analysis) executeAnalyzer(analyzer common.IAnalyzer, filter string, ana
 		}
 		a.Errors = append(a.Errors, fmt.Sprintf("[%s] %s", filter, err))
 		if verbose {
-			fmt.Fprintf(os.Stderr, "Debug: %s completed with errors.\n", reflect.TypeOf(analyzer).Name())
+			fmt.Fprintf(os.Stderr, "Debug: %s completed with errors.\n", reflect.TypeOf(selected).Name())
 		}
 	} else {
 		if a.WithStats {
@@ -527,7 +522,7 @@ func (a *Analysis) executeAnalyzer(analyzer common.IAnalyzer, filter string, ana
 		}
 		a.Results = append(a.Results, results...)
 		if verbose {
-			fmt.Fprintf(os.Stderr, "Debug: %s completed without errors.\n", reflect.TypeOf(analyzer).Name())
+			fmt.Fprintf(os.Stderr, "Debug: %s completed without errors.\n", reflect.TypeOf(selected).Name())
 		}
 	}
 	<-semaphore
@@ -708,6 +703,11 @@ func (a *Analysis) GetAIResults(output string, anonymize bool) error {
 			promptTemplate = prompt
 		}
 		result, err := a.getAIResultForSanitizedFailures(texts, promptTemplate)
+		if errors.Is(err, ai.ErrEmptyCompletion) {
+			// One blank answer must not hide the other findings: report it and go on.
+			a.Errors = append(a.Errors, fmt.Sprintf("[%s %s] %v", analysis.Kind, analysis.Name, err))
+			result, err = "", nil
+		}
 		if err != nil {
 			// FIXME: can we avoid checking if output is json multiple times?
 			//   maybe implement the progress bar better?

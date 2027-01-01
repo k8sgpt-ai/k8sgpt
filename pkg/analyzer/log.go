@@ -16,6 +16,7 @@ package analyzer
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -67,10 +68,19 @@ func (LogAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			// The error gauge has one series per pod, so it is set once with the
 			// failures of all its containers. A clean pod is set to 0.
 			podFailures := 0
-			for _, c := range pod.Spec.Containers {
+			// Sidecars are init containers that keep running beside the app, so
+			// their logs matter as much as those of the other containers.
+			containers := slices.Clone(pod.Spec.Containers)
+			for _, c := range pod.Spec.InitContainers {
+				if c.RestartPolicy != nil && *c.RestartPolicy == v1.ContainerRestartPolicyAlways {
+					containers = append(containers, c)
+				}
+			}
+			statuses := slices.Concat(pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses)
+			for _, c := range containers {
 				var failures []common.Failure
 				failures = append(failures, analyzeLogs(a, pod, c.Name, false, true)...)
-				if containerHasRestarted(pod.Status.ContainerStatuses, c.Name) {
+				if containerHasRestarted(statuses, c.Name) {
 					failures = append(failures, analyzeLogs(a, pod, c.Name, true, false)...)
 				}
 				if len(failures) > 0 {

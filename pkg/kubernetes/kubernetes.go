@@ -84,6 +84,9 @@ func WithRateLimits(qps float32, burst int) Option {
 		}
 		if burst > 0 {
 			config.Burst = burst
+		} else if qps > 0 && config.Burst == 0 {
+			// client-go does not accept a QPS without a burst.
+			config.Burst = rest.DefaultBurst
 		}
 	}
 }

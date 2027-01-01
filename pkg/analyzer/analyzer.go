@@ -29,6 +29,11 @@ var (
 		Name: "analyzer_errors",
 		Help: "Number of errors detected by analyzer",
 	}, []string{"analyzer_name", "object_name", "namespace"})
+	AnalyzerDurationMetric = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "analyzer_duration_seconds",
+		Help:    "Time taken by each analyzer to complete, in seconds",
+		Buckets: prometheus.ExponentialBuckets(0.01, 2, 14),
+	}, []string{"analyzer_name"})
 )
 
 var coreAnalyzerMap = map[string]common.IAnalyzer{
