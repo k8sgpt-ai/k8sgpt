@@ -15,7 +15,7 @@ K8sGPT supports a variety of AI/LLM providers (backends). Some providers have a 
 - **API version:** Use `--azureAPIVersion` or `K8SGPT_AZURE_API_VERSION` to override the Azure OpenAI API version.
 
 ### LocalAI
-- **Model:** User-configurable (default: `llama3`)
+- **Model:** User-configurable (default: `gpt-4o`, which has to be the name of a model on your server)
 
 ### Ollama
 - **Model:** User-configurable (default: `llama3`, others can be specified)
@@ -108,8 +108,7 @@ K8sGPT supports a variety of AI/LLM providers (backends). Some providers have a 
 - **Model:** User-configurable (any model your custom REST endpoint supports)
 
 ### IBM Watsonx
-- **Supported Models:**
-  - ibm/granite-13b-chat-v2
+- **Model:** User-configurable (any text generation model that watsonx.ai offers, e.g., `ibm/granite-4-h-small`)
 
 ### Groq
 - **Model:** User-configurable (any model supported by Groq, e.g., `llama-3.3-70b-versatile`, `mixtral-8x7b-32768`)

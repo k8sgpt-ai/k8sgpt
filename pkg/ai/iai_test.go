@@ -22,3 +22,18 @@ func TestAIProviderGetAzureAPIVersion(t *testing.T) {
 		t.Fatalf("expected Azure API version to be returned, got %q", got)
 	}
 }
+
+func TestDefaultModel(t *testing.T) {
+	// The other backends have no model that is always there, so the user has to choose one.
+	want := map[string]string{
+		"openai": "gpt-4o", "azureopenai": "gpt-4o", "localai": "gpt-4o", "amazonsagemaker": "gpt-4o",
+		"customrest": "gpt-4o", "litellm": "gpt-4o", "gpt2giga": "gpt-4o", "noopai": "gpt-4o",
+		"anthropic": anthropicDefaultModel, "googlevertexai": VERTEXAI_MODELS[0], "ollama": "llama3",
+	}
+
+	for _, backend := range Backends {
+		if got := DefaultModel(backend); got != want[backend] {
+			t.Errorf("DefaultModel(%q) = %q, want %q", backend, got, want[backend])
+		}
+	}
+}

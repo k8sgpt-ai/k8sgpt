@@ -15,8 +15,10 @@ package auth
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/ai"
@@ -179,12 +181,17 @@ func TestAddCommandModelDefaultPerBackend(t *testing.T) {
 		{
 			name:          "anthropic backend falls back to anthropic default model",
 			backend:       "anthropic",
-			expectedModel: anthropicDefaultModel,
+			expectedModel: "claude-sonnet-4-6",
 		},
 		{
 			name:          "openai backend falls back to openai default model",
 			backend:       "openai",
-			expectedModel: defaultModel,
+			expectedModel: "gpt-4o",
+		},
+		{
+			name:          "ollama backend falls back to its own default model",
+			backend:       "ollama",
+			expectedModel: "llama3",
 		},
 	}
 
@@ -220,6 +227,33 @@ func TestAddCommandModelDefaultPerBackend(t *testing.T) {
 				t.Fatalf("expected model %q for backend %q, got %q", tt.expectedModel, tt.backend, cfg.Providers[0].Model)
 			}
 		})
+	}
+}
+
+// A backend without a default model stops before the key prompt and doesn't
+// touch the configuration file. The command exits, so it runs in its own process.
+func TestAddCommandAsksForModel(t *testing.T) {
+	if file := os.Getenv("K8SGPT_TEST_CONFIG"); file != "" {
+		viper.SetConfigFile(file)
+		backend, model = "groq", ""
+		addCmd.Run(addCmd, nil)
+		return
+	}
+
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	config := "ai:\n  providers:\n    - name: openai\n"
+	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+		t.Fatalf("failed to write test config: %v", err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAddCommandAsksForModel$")
+	cmd.Env = append(os.Environ(), "K8SGPT_TEST_CONFIG="+file)
+	out, err := cmd.CombinedOutput()
+
+	if err == nil || !strings.Contains(string(out), "--model") || strings.Contains(string(out), "Enter groq Key") {
+		t.Errorf("expected an error that asks for --model before the key prompt, got %v: %s", err, out)
+	}
+	if got, _ := os.ReadFile(file); string(got) != config {
+		t.Errorf("expected the configuration file to stay the same, got %q", got)
 	}
 }
 

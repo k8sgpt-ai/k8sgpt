@@ -28,11 +28,7 @@ import (
 	"github.com/k8sgpt-ai/k8sgpt/pkg/ai"
 )
 
-const (
-	defaultBackend        = "openai"
-	defaultModel          = "gpt-4o"
-	anthropicDefaultModel = "claude-sonnet-4-6"
-)
+const defaultBackend = "openai"
 
 var addCmd = &cobra.Command{
 	Use:   "add",
@@ -117,12 +113,15 @@ var addCmd = &cobra.Command{
 
 		// check if model is not empty
 		if model == "" {
-			fallbackModel := defaultModel
-			if backend == "anthropic" {
-				fallbackModel = anthropicDefaultModel
+			model = ai.DefaultModel(backend)
+			if model == "" {
+				color.Red("Error: the %s backend has no default model, please set one with --model", backend)
+				os.Exit(1)
 			}
-			model = fallbackModel
-			color.Yellow(fmt.Sprintf("Warning: model input is empty, will use the default value: %s", fallbackModel))
+			color.Yellow(fmt.Sprintf("Warning: model input is empty, will use the default value: %s", model))
+			if backend == "localai" {
+				color.Yellow("This has to be the name of a model on your server. Choose another model with --model.")
+			}
 		}
 		if temperature > 1.0 || temperature < 0.0 {
 			color.Red("Error: temperature ranges from 0 to 1.")
