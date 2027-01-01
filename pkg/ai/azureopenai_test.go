@@ -330,3 +330,110 @@ func TestAzureAIClient_GetName(t *testing.T) {
 	client := &AzureAIClient{}
 	assert.Equal(t, "azureopenai", client.GetName())
 }
+
+func TestCustomHeaderRoundTripper_DoesNotMutateRequest(t *testing.T) {
+	receivedHeaders := make(chan http.Header, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHeaders <- r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	rt := &customHeaderRoundTripper{
+		headers: []http.Header{
+			{"X-Injected": []string{"injected-value"}},
+		},
+		rt: http.DefaultTransport,
+	}
+
+	req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	req.Header.Set("X-Existing", "existing-value")
+
+	resp, err := rt.RoundTrip(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	received := <-receivedHeaders
+	assert.Equal(t, "existing-value", received.Get("X-Existing"))
+	assert.Equal(t, "injected-value", received.Get("X-Injected"))
+	assert.Empty(t, req.Header.Get("X-Injected"))
+}
+
+func TestAzureAIClient_GetCompletion_UsesProxyEndpoint(t *testing.T) {
+	tests := []struct {
+		name          string
+		customHeaders []http.Header
+	}{
+		{
+			name: "without custom headers",
+		},
+		{
+			name: "with custom headers",
+			customHeaders: []http.Header{
+				{"X-Custom-Auth": []string{"bearer-token-123"}},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			type captured struct {
+				host string
+				auth string
+			}
+			got := make(chan captured, 1)
+			proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got <- captured{host: r.URL.Host, auth: r.Header.Get("X-Custom-Auth")}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"choices": [{"message": {"content": "proxied response"}}]}`))
+			}))
+			defer proxyServer.Close()
+
+			client := &AzureAIClient{}
+			err := client.Configure(&azureMockConfig{
+				baseURL:       "http://target.invalid",
+				engine:        "gpt-4",
+				proxyEndpoint: proxyServer.URL,
+				customHeaders: tt.customHeaders,
+			})
+			require.NoError(t, err)
+
+			result, err := client.GetCompletion(context.Background(), "test prompt")
+			require.NoError(t, err)
+			assert.Equal(t, "proxied response", result)
+
+			req := <-got
+			assert.Equal(t, "target.invalid", req.host)
+			if len(tt.customHeaders) > 0 {
+				assert.Equal(t, "bearer-token-123", req.auth)
+			} else {
+				assert.Empty(t, req.auth)
+			}
+		})
+	}
+}
+
+func TestAzureAIClient_Configure_InvalidProxyEndpoint(t *testing.T) {
+	tests := []struct {
+		name          string
+		customHeaders []http.Header
+	}{
+		{name: "without custom headers"},
+		{name: "with custom headers", customHeaders: []http.Header{{"X-Custom-Auth": []string{"bearer-token-123"}}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &AzureAIClient{}
+			err := client.Configure(&azureMockConfig{
+				baseURL:       "http://target.invalid",
+				engine:        "gpt-4",
+				proxyEndpoint: "://bad-proxy",
+				customHeaders: tt.customHeaders,
+			})
+			assert.Error(t, err)
+		})
+	}
+}
