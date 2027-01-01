@@ -42,6 +42,8 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 		},
 		OpenapiSchema: a.OpenapiSchema,
 	}
+	endpointsAPIDoc := apiDoc
+	endpointsAPIDoc.Kind = "Endpoints"
 
 	AnalyzerErrorsMetric.DeletePartialMatch(map[string]string{
 		"analyzer_name": kind,
@@ -97,8 +99,6 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 
 			// Check through container status to check for crashes
 			for _, epSubset := range ep.Subsets {
-				apiDoc.Kind = "Endpoints"
-
 				if len(epSubset.NotReadyAddresses) > 0 {
 					for _, addresses := range epSubset.NotReadyAddresses {
 						count++
@@ -110,7 +110,7 @@ func (ServiceAnalyzer) Analyze(a common.Analyzer) ([]common.Result, error) {
 			}
 
 			if count > 0 {
-				doc := apiDoc.GetApiDocV2("subsets.notReadyAddresses")
+				doc := endpointsAPIDoc.GetApiDocV2("subsets.notReadyAddresses")
 
 				failures = append(failures, common.Failure{
 					Text:          fmt.Sprintf("Service has not ready endpoints, pods: %s, expected %d", pods, count),

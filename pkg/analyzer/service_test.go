@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/fatih/color"
+	openapi_v2 "github.com/google/gnostic/openapiv2"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/kubernetes"
 	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
@@ -646,4 +647,55 @@ func TestServiceAnalyzerReportsSelectorLabelsInFixedOrder(t *testing.T) {
 			"Service has no endpoints, expected label d=4",
 		}, texts)
 	}
+}
+
+func TestServiceAnalyzerKubernetesDocAfterServiceWithEndpoints(t *testing.T) {
+	property := func(name string, schema *openapi_v2.Schema) *openapi_v2.Schema {
+		return &openapi_v2.Schema{Properties: &openapi_v2.Properties{
+			AdditionalProperties: []*openapi_v2.NamedSchema{{Name: name, Value: schema}},
+		}}
+	}
+	ref := func(definition string) *openapi_v2.Schema {
+		return &openapi_v2.Schema{XRef: "#/definitions/" + definition}
+	}
+	schema := &openapi_v2.Document{Definitions: &openapi_v2.Definitions{
+		AdditionalProperties: []*openapi_v2.NamedSchema{
+			{Name: "io.k8s.api.core.v1.Service", Value: property("spec", ref("io.k8s.api.core.v1.ServiceSpec"))},
+			{Name: "io.k8s.api.core.v1.ServiceSpec", Value: property("selector", &openapi_v2.Schema{Description: "selector doc"})},
+			{Name: "io.k8s.api.core.v1.Endpoints", Value: property("subsets", ref("io.k8s.api.core.v1.EndpointSubset"))},
+			{Name: "io.k8s.api.core.v1.EndpointSubset", Value: property("notReadyAddresses", &openapi_v2.Schema{Description: "notReadyAddresses doc"})},
+		},
+	}}
+
+	// The Endpoints are listed by name, so the Service without endpoints comes last.
+	config := common.Analyzer{
+		Client: &kubernetes.Client{Client: fake.NewSimpleClientset(
+			&v1.Endpoints{ //nolint:staticcheck // the analyzer still reads Endpoints
+				ObjectMeta: metav1.ObjectMeta{Name: "a-not-ready", Namespace: "default"},
+				Subsets: []v1.EndpointSubset{{ //nolint:staticcheck // the analyzer still reads Endpoints
+					NotReadyAddresses: []v1.EndpointAddress{{IP: "10.0.0.1"}}, //nolint:staticcheck // the analyzer still reads Endpoints
+				}},
+			},
+			&v1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "b-empty", Namespace: "default"}}, //nolint:staticcheck // the analyzer still reads Endpoints
+			&v1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "b-empty", Namespace: "default"},
+				Spec:       v1.ServiceSpec{Selector: map[string]string{"app": "b"}},
+			},
+		)},
+		Context:       context.Background(),
+		OpenapiSchema: schema,
+	}
+
+	results, err := (ServiceAnalyzer{}).Analyze(config)
+	require.NoError(t, err)
+
+	docs := map[string]string{}
+	for _, result := range results {
+		require.Len(t, result.Error, 1)
+		docs[result.Name] = result.Error[0].KubernetesDoc
+	}
+	require.Equal(t, map[string]string{
+		"default/a-not-ready": "notReadyAddresses doc",
+		"default/b-empty":     "selector doc",
+	}, docs)
 }
