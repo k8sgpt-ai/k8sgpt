@@ -352,7 +352,7 @@ func TestCustomHeaderRoundTripper_DoesNotMutateRequest(t *testing.T) {
 
 	resp, err := rt.RoundTrip(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	received := <-receivedHeaders
 	assert.Equal(t, "existing-value", received.Get("X-Existing"))
