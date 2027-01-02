@@ -17,6 +17,7 @@ import (
 	"fmt"
 
 	"github.com/k8sgpt-ai/k8sgpt/pkg/common"
+	"github.com/k8sgpt-ai/k8sgpt/pkg/util"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -172,8 +173,13 @@ func analyzePodSecurityContexts(a common.Analyzer) ([]common.Result, error) {
 		hasPrivilegedContainer := false
 		if label, name := privilegedContainer(pod.Spec); name != "" {
 			failures = append(failures, common.Failure{
-				Text:      fmt.Sprintf("%s %s in pod %s is running as privileged which poses security risks", label, name, pod.Name),
-				Sensitive: []common.Sensitive{},
+				Text: fmt.Sprintf("%s %s in pod %s is running as privileged which poses security risks", label, name, pod.Name),
+				// The container name is not part of the result's namespace/name
+				// identity, so it has to be declared here or --anonymize leaves it
+				// in cleartext in the prompt.
+				Sensitive: []common.Sensitive{
+					{Unmasked: name, Masked: util.MaskString(name)},
+				},
 			})
 			hasPrivilegedContainer = true
 		}
@@ -199,20 +205,30 @@ func analyzePodSecurityContexts(a common.Analyzer) ([]common.Result, error) {
 	return results, nil
 }
 
-// privilegedContainer returns the first container, or failing that init container, of a pod spec that runs as
-// privileged. A privileged init container has the same access to the host as a privileged app container.
+// privilegedContainer returns the first app, init or ephemeral container of a pod
+// spec that runs as privileged. A privileged init or ephemeral container has the
+// same access to the host as a privileged app container.
 func privilegedContainer(spec v1.PodSpec) (label, name string) {
 	for _, c := range spec.Containers {
-		if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+		if isPrivileged(c.SecurityContext) {
 			return "Container", c.Name
 		}
 	}
 	for _, c := range spec.InitContainers {
-		if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+		if isPrivileged(c.SecurityContext) {
 			return "Init container", c.Name
 		}
 	}
+	for _, c := range spec.EphemeralContainers {
+		if isPrivileged(c.SecurityContext) {
+			return "Ephemeral container", c.Name
+		}
+	}
 	return "", ""
+}
+
+func isPrivileged(sc *v1.SecurityContext) bool {
+	return sc != nil && sc.Privileged != nil && *sc.Privileged
 }
 
 func containsWildcard(slice []string) bool {
