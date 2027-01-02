@@ -193,14 +193,9 @@ func analyzeContainerStatusFailures(a common.Analyzer, statuses []v1.ContainerSt
 			}
 			// when pod is Running but its ReadinessProbe fails
 			if !containerStatus.Ready && statusPhase == "Running" {
-				// parse the event log and append details
-				evt, err := util.FetchLatestEvent(a.Context, a.Client, pod)
-				if err != nil || evt == nil {
-					continue
-				}
-				if evt.Reason == "Unhealthy" && evt.Message != "" {
+				if msg := unhealthyMessage(a, pod, containerStatus); msg != "" {
 					failures = append(failures, common.Failure{
-						Text:      evt.Message,
+						Text:      msg,
 						Sensitive: []common.Sensitive{},
 					})
 				}
@@ -246,6 +241,36 @@ func probeKillMessage(a common.Analyzer, pod v1.ObjectReference, status v1.Conta
 		}
 		// A probe that fails only since the restart is not the reason for it.
 		if !last.FinishedAt.IsZero() && evt.FirstTimestamp.After(last.FinishedAt.Time) {
+			continue
+		}
+		if newest == nil || util.EventTime(evt).After(util.EventTime(newest)) {
+			newest = evt
+		}
+	}
+	if newest == nil {
+		return ""
+	}
+	return newest.Message
+}
+
+// unhealthyMessage returns the newest probe failure reported for a container. Other events of the pod,
+// or probe failures of its other containers, say nothing about why this container is not ready.
+func unhealthyMessage(a common.Analyzer, pod v1.ObjectReference, status v1.ContainerStatus) string {
+	selector := fields.Set{"involvedObject.kind": pod.Kind, "involvedObject.name": pod.Name}
+	events, err := a.Client.GetClient().CoreV1().Events(pod.Namespace).List(a.Context,
+		metav1.ListOptions{FieldSelector: selector.AsSelector().String()})
+	if err != nil {
+		return ""
+	}
+	var newest *v1.Event
+	for i := range events.Items {
+		evt := &events.Items[i]
+		if evt.InvolvedObject.Kind != pod.Kind || evt.InvolvedObject.Name != pod.Name ||
+			(pod.UID != "" && evt.InvolvedObject.UID != "" && evt.InvolvedObject.UID != pod.UID) ||
+			evt.Reason != "Unhealthy" || evt.Message == "" {
+			continue
+		}
+		if fp := evt.InvolvedObject.FieldPath; fp != "" && !strings.Contains(fp, "{"+status.Name+"}") {
 			continue
 		}
 		if newest == nil || util.EventTime(evt).After(util.EventTime(newest)) {

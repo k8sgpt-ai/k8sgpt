@@ -969,6 +969,90 @@ func TestPodAnalyzerProbeKills(t *testing.T) {
 	}
 }
 
+func TestPodAnalyzerReadinessPerContainer(t *testing.T) {
+	now := time.Now()
+	event := func(name, container, reason, message string, at time.Time) *v1.Event {
+		return &v1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			InvolvedObject: v1.ObjectReference{
+				Kind:      "Pod",
+				Name:      "web",
+				Namespace: "default",
+				FieldPath: "spec.containers{" + container + "}",
+			},
+			Reason:        reason,
+			Message:       message,
+			Type:          v1.EventTypeWarning,
+			LastTimestamp: metav1.NewTime(at),
+		}
+	}
+	pod := func(appReady, cacheReady bool) *v1.Pod {
+		running := v1.ContainerState{Running: &v1.ContainerStateRunning{}}
+		return &v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+			Status: v1.PodStatus{Phase: v1.PodRunning, ContainerStatuses: []v1.ContainerStatus{
+				{Name: "app", Ready: appReady, State: running},
+				{Name: "cache", Ready: cacheReady, State: running},
+			}},
+		}
+	}
+	appFailure := "Readiness probe failed: HTTP probe failed with statuscode: 503"
+	cacheFailure := "Readiness probe failed: dial tcp 10.0.0.5:6379: connect: connection refused"
+
+	tests := []struct {
+		name    string
+		objects []runtime.Object
+		want    []string // the failure texts in order; nil means no result
+	}{
+		{
+			name: "each container reports its own readiness failure",
+			objects: []runtime.Object{
+				pod(false, false),
+				event("app", "app", "Unhealthy", appFailure, now.Add(-10*time.Second)),
+				event("cache", "cache", "Unhealthy", cacheFailure, now),
+			},
+			want: []string{appFailure, cacheFailure},
+		},
+		{
+			name: "a newer event of another container does not hide the failure",
+			objects: []runtime.Object{
+				pod(false, true),
+				event("app", "app", "Unhealthy", appFailure, now.Add(-5*time.Second)),
+				event("cache", "cache", "Started", "Started container cache", now),
+			},
+			want: []string{appFailure},
+		},
+		{
+			name: "a readiness failure of another container is ignored",
+			objects: []runtime.Object{
+				pod(false, true),
+				event("cache", "cache", "Unhealthy", cacheFailure, now),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results, err := PodAnalyzer{}.Analyze(common.Analyzer{
+				Client:    &kubernetes.Client{Client: fake.NewSimpleClientset(tt.objects...)},
+				Context:   context.Background(),
+				Namespace: "default",
+			})
+			require.NoError(t, err)
+			if tt.want == nil {
+				require.Empty(t, results)
+				return
+			}
+			require.Len(t, results, 1)
+			var got []string
+			for _, failure := range results[0].Error {
+				got = append(got, failure.Text)
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestPodAnalyzerInitContainerFailedMount(t *testing.T) {
 	const failedMountMsg = `MountVolume.SetUp failed for volume "cfg" : configmap "app-config" not found`
 	const sandboxMsg = "Failed to create pod sandbox: network plugin is not ready"
