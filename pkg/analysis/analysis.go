@@ -116,22 +116,25 @@ func NewAnalysis(
 		fmt.Fprintf(os.Stderr, "Debug: Kubernetes client initialized, server=%s.\n", client.Config.Host)
 	}
 
-	// Load remote cache if it is configured.
-	cache, err := cache.GetCacheConfiguration()
-	if verbose {
-		fmt.Fprintln(os.Stderr, "Debug: Checking cache configuration.")
-	}
-	if err != nil {
-		return nil, err
-	}
-	if verbose {
-		fmt.Fprintf(os.Stderr, "Debug: Cache configuration loaded, type=%s.\n", cache.GetName())
-	}
-
-	if noCache {
-		cache.DisableCache()
+	// Configuring a remote cache can require credentials and contact storage.
+	// Only cached AI explanations need that dependency.
+	var aiCache cache.ICache
+	if !explain || noCache {
+		aiCache = &cache.FileBasedCache{}
+		aiCache.DisableCache()
 		if verbose {
 			fmt.Fprintln(os.Stderr, "Debug: Cache disabled.")
+		}
+	} else {
+		if verbose {
+			fmt.Fprintln(os.Stderr, "Debug: Checking cache configuration.")
+		}
+		aiCache, err = cache.GetCacheConfiguration()
+		if err != nil {
+			return nil, err
+		}
+		if verbose {
+			fmt.Fprintf(os.Stderr, "Debug: Cache configuration loaded, type=%s.\n", aiCache.GetName())
 		}
 	}
 
@@ -142,7 +145,7 @@ func NewAnalysis(
 		Language:       language,
 		Namespace:      namespace,
 		LabelSelector:  labelSelector,
-		Cache:          cache,
+		Cache:          aiCache,
 		Explain:        explain,
 		MaxConcurrency: maxConcurrency,
 		WithDoc:        withDoc,
@@ -740,7 +743,8 @@ func (a *Analysis) getAIResultForSanitizedFailures(texts []string, promptTmpl st
 	// Check for cached data.
 	cacheKey := util.GetCacheKey(a.AIClient.GetName(), a.AIModel, a.Language, promptTmpl+inputKey)
 
-	if !a.Cache.IsCacheDisabled() && a.Cache.Exists(cacheKey) {
+	cacheEnabled := !a.Cache.IsCacheDisabled()
+	if cacheEnabled && a.Cache.Exists(cacheKey) {
 		response, err := a.Cache.Load(cacheKey)
 		if err != nil {
 			return "", err
@@ -781,6 +785,9 @@ func (a *Analysis) getAIResultForSanitizedFailures(texts []string, promptTmpl st
 	response, err := a.AIClient.GetCompletion(a.Context, prompt)
 	if err != nil {
 		return "", err
+	}
+	if !cacheEnabled {
+		return response, nil
 	}
 
 	if err = a.Cache.Store(cacheKey, base64.StdEncoding.EncodeToString([]byte(response))); err != nil {

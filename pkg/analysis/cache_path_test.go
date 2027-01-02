@@ -163,3 +163,22 @@ func TestGetAIResult_CacheKeyDependsOnModel(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "I am a noop response to the prompt Respond in English: model-key-input", out)
 }
+
+// A disabled cache should neither serve a previous answer nor store a new one.
+type disabledMemoryCache struct{ memoryCache }
+
+func (*disabledMemoryCache) IsCacheDisabled() bool { return true }
+
+func TestGetAIResultBypassesDisabledCache(t *testing.T) {
+	c := &disabledMemoryCache{memoryCache{answers: make(map[string]string)}}
+	a := Analysis{AIClient: &ai.NoOpAIClient{}, Cache: c, Language: "English"}
+	const prompt = "Respond in %s: %s"
+	key := util.GetCacheKey(a.AIClient.GetName(), a.AIModel, a.Language, prompt+"input")
+	old := base64.StdEncoding.EncodeToString([]byte("old answer"))
+	c.answers[key] = old
+
+	answer, err := a.getAIResultForSanitizedFailures([]string{"input"}, prompt)
+	require.NoError(t, err)
+	require.NotEqual(t, "old answer", answer)
+	require.Equal(t, old, c.answers[key])
+}
