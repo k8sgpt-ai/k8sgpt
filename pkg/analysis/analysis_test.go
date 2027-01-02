@@ -564,6 +564,56 @@ func TestNewAnalysis(t *testing.T) {
 	}
 }
 
+func TestNewAnalysisSkipsUnusedRemoteCache(t *testing.T) {
+	patches := gomonkey.ApplyFunc(kubernetes.NewClient, func(string, string, ...kubernetes.Option) (*kubernetes.Client, error) {
+		return &kubernetes.Client{
+			Config: &rest.Config{Host: "fake-server"},
+			Client: fake.NewSimpleClientset(&v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web"},
+				Status:     v1.PodStatus{Phase: v1.PodFailed, Reason: "Evicted"},
+			}),
+		}, nil
+	})
+	t.Cleanup(patches.Reset)
+
+	oldCache, oldAI := viper.Get("cache"), viper.Get("ai")
+	t.Cleanup(func() {
+		viper.Set("cache", oldCache)
+		viper.Set("ai", oldAI)
+	})
+	// An incomplete GCS configuration fails before any network access.
+	viper.Set("cache", map[string]any{"currentCacheType": "gcs"})
+	viper.Set("ai", ai.AIConfiguration{Providers: []ai.AIProvider{{Name: "noopai"}}})
+
+	for _, tt := range []struct {
+		name             string
+		explain, noCache bool
+	}{
+		{name: "rules only"},
+		{name: "explain without caching", explain: true, noCache: true},
+		{name: "explain with caching", explain: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, err := NewAnalysis("noopai", "English", []string{"Pod"}, "", "", tt.noCache,
+				tt.explain, 1, false, false, nil, false, 0, 0)
+			if tt.explain && !tt.noCache {
+				require.ErrorContains(t, err, "bucket name not configured")
+				return
+			}
+			require.NoError(t, err)
+			defer a.Close()
+			a.RunAnalysis()
+			require.Empty(t, a.Errors)
+			require.Len(t, a.Results, 1)
+			require.Equal(t, "shop/web", a.Results[0].Name)
+			if tt.explain {
+				require.NoError(t, a.GetAIResults("json", false))
+				require.NotEmpty(t, a.Results[0].Details)
+			}
+		})
+	}
+}
+
 func TestGetAIResultForSanitizedFailures(t *testing.T) {
 	enabledCache := cache.New("enabled-cache")
 	disabledCache := cache.New("disabled-cache")
@@ -664,8 +714,6 @@ func TestVerbose_NewAnalysisWithoutExplain(t *testing.T) {
 	expectedOutputs := []string{
 		"Debug: Checking kubernetes client initialization.",
 		"Debug: Kubernetes client initialized, server=fake-server.",
-		"Debug: Checking cache configuration.",
-		"Debug: Cache configuration loaded, type=file.",
 		"Debug: Cache disabled.",
 		"Debug: Analysis configuration loaded, filters=[Pod], language=english, namespace=default, labelSelector=none, explain=false, maxConcurrency=10, withDoc=false, withStats=false.",
 	}
@@ -712,7 +760,7 @@ func TestVerbose_NewAnalysisWithExplain(t *testing.T) {
 
 	output := captureStderr(t, func() {
 		a, err := NewAnalysis(
-			"", "english", []string{"Pod"}, "default", "", true,
+			"", "english", []string{"Pod"}, "default", "", false,
 			true, // explain
 			10, false, false, []string{}, false,
 			0, 0, // client-go default QPS and burst
@@ -722,6 +770,8 @@ func TestVerbose_NewAnalysisWithExplain(t *testing.T) {
 	})
 
 	expectedOutputs := []string{
+		"Debug: Checking cache configuration.",
+		"Debug: Cache configuration loaded, type=file.",
 		"Debug: Checking AI configuration.",
 		"Debug: Using default AI provider dummy.",
 		"Debug: AI configuration loaded, provider=dummy, baseUrl=http://dummy, model=dummy-model.",
