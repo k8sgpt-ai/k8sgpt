@@ -29,14 +29,15 @@ type customHeaderRoundTripper struct {
 }
 
 func (c *customHeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clonedReq := req.Clone(req.Context())
 	for _, header := range c.headers {
 		for key, values := range header {
 			for _, value := range values {
-				req.Header.Add(key, value)
+				clonedReq.Header.Add(key, value)
 			}
 		}
 	}
-	return c.rt.RoundTrip(req)
+	return c.rt.RoundTrip(clonedReq)
 }
 
 func (c *AzureAIClient) Configure(config IAIConfig) error {
@@ -56,29 +57,27 @@ func (c *AzureAIClient) Configure(config IAIConfig) error {
 	}
 
 	customHeaders := config.GetCustomHeaders()
-	if len(customHeaders) > 0 {
+	if len(customHeaders) > 0 || proxyEndpoint != "" {
 		transport := &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
 		}
-		defaultConfig.HTTPClient = &http.Client{
-			Timeout: defaultHTTPTimeout,
-			Transport: &customHeaderRoundTripper{
+		if proxyEndpoint != "" {
+			proxyUrl, err := url.Parse(proxyEndpoint)
+			if err != nil {
+				return err
+			}
+			transport.Proxy = http.ProxyURL(proxyUrl)
+		}
+		var rt http.RoundTripper = transport
+		if len(customHeaders) > 0 {
+			rt = &customHeaderRoundTripper{
 				headers: customHeaders,
 				rt:      transport,
-			},
+			}
 		}
-	} else if proxyEndpoint != "" {
-		proxyUrl, err := url.Parse(proxyEndpoint)
-		if err != nil {
-			return err
-		}
-		transport := &http.Transport{
-			Proxy: http.ProxyURL(proxyUrl),
-		}
-
 		defaultConfig.HTTPClient = &http.Client{
 			Timeout:   defaultHTTPTimeout,
-			Transport: transport,
+			Transport: rt,
 		}
 	}
 	if orgId != "" {
